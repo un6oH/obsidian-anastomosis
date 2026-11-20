@@ -15,11 +15,9 @@ If your plugin does not need CSS, delete this file.
 }
 
 .widget-map-title {
-  display: inline;
-}
-
-.widget-map-title h1 {
-  margin: 0 0.5em 0.5ex 0;
+  display: inline-block;
+  padding-top: 1cap;
+  margin: 0;
 }
 
 .widget-map-menu-spacer {
@@ -28,7 +26,16 @@ If your plugin does not need CSS, delete this file.
 }
 
 .widget-map-menu {
-  display: inline;
+  display: inline-block;
+}
+
+.widget-map-menu.header {
+  margin-bottom: 0.5cap;
+}
+
+.widget-map-menu.footer {
+  margin-top: 0.5cap;
+  margin-bottom: 1cap;
 }
 
 .widget-map-button {

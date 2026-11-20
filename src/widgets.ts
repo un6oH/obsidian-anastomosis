@@ -7,9 +7,9 @@ import { Note, WarningType } from './types';
 export class MapTitleWidget extends WidgetType {
   title: string;
 
-  constructor(match: RegExpExecArray) {
+  constructor(title: string) {
     super();
-    this.title = match[1].split(';')[0];
+    this.title = title;
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -47,32 +47,32 @@ function createButton(textContent: string, id: string, clickHandler: any): HTMLB
 
 export class MapMenuWidget extends WidgetType {
   app: App;
-  match: RegExpExecArray;
   // editor callbacks
   changeMapSettingsButtonHandler: () => void;
   checkNotesButtonHandler:  () => void;
   updateNotesButtonHandler: () => void;
   viewMindMapButtonHandler: () => void;
+  header: boolean;
   constructor(
-    app: App, 
-    match: RegExpExecArray, 
+    app: App,
     changeMapSettingsButtonHandler: () => void, 
     checkNotesButtonHandler: () => void,
     updateNotesButtonHandler: () => void,
-    viewMindMapButtonHandler: () => void
+    viewMindMapButtonHandler: () => void,
+    header: boolean
   ) {
     super();
     this.app = app;
-    this.match = match;
     this.changeMapSettingsButtonHandler = changeMapSettingsButtonHandler;
     this.checkNotesButtonHandler = checkNotesButtonHandler;
     this.updateNotesButtonHandler = updateNotesButtonHandler;
     this.viewMindMapButtonHandler = viewMindMapButtonHandler;
+    this.header = header;
   }
   
   toDOM(view: EditorView) {
     const menu = document.createElement('div');
-    menu.addClass("widget-map-menu");
+    menu.addClass("widget-map-menu", this.header ? "header" : "footer");
     menu.append(createButton("Settings", "widget-map-settings-button", this.changeMapSettingsButtonHandler));
     menu.append(createButton("Update Notes", "widget-map-update-cards-button", this.updateNotesButtonHandler));
     menu.append(createButton("View Mind Map", "widget-map-open-button", this.viewMindMapButtonHandler));

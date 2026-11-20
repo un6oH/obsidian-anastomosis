@@ -29,42 +29,69 @@ export function createAnastomosisStateField(
     const ranges = getRanges(doc);
 
     const builder = new RangeSetBuilder<Decoration>();
-    ranges.forEach((range, i) => {
-      const mindMap = parseMapTag(matches[i][1]);
+    ranges.forEach(range => {
+      const headerLine = doc.line(range[0] + 1);
+      const headerMatch = mapTagRegex.exec(headerLine.text);
+      if (!headerMatch) {
+        console.log("buildDecorations() mind map syntax error.");
+        return;
+      }
+      const mindMap = parseMapTag(headerMatch[1]);
       if (!mindMap) {
+        console.log("buildDecorations() mind map syntax error.");
+        return;
+      }
+      const footerLine = doc.line(range[1] + 1);
+      const footerMatch = endMapTagRegex.exec(footerLine.text);
+      if (!footerMatch) {
         console.log("buildDecorations() mind map syntax error.");
         return;
       }
       const start = range[0];
       const end = range[1];
-      const lineIndex = doc.line(start + 1).from;
-      const from = lineIndex + matches[i].index;
-      const to = from + matches[i][0].length;
+      const headerFrom = headerLine.from + headerMatch.index;
+      const headerTo = headerFrom + headerMatch[0].length;
+      const footerFrom = footerLine.from + footerMatch.index;
+      const footerTo = footerFrom + footerMatch[0].length;
       builder.add(
-        from, 
-        to, 
+        headerFrom, 
+        headerTo, 
         Decoration.replace({
-          widget: new MapTitleWidget(matches[i])
+          widget: new MapTitleWidget(mindMap.title)
         })
       );
       builder.add(
-        to, 
-        to, 
+        headerTo, 
+        headerTo, 
         Decoration.replace({
           widget: new MapMenuSpacerWidget()
         })
       );
       builder.add(
-        to, 
-        to, 
+        headerTo, 
+        headerTo, 
         Decoration.replace({
           widget: new MapMenuWidget(
             app, 
-            matches[i], 
-            () => changeMapSettingsCallback(start, matches[i]), 
+            () => changeMapSettingsCallback(start, headerMatch), 
             () => checkNotesCallback(start, end), 
             () => updateNotesCallback(start, end), 
             () => viewMindMapCallback(start, end),
+            true
+          )
+        })
+      );
+      builder.add(
+        footerFrom, 
+        footerTo, 
+        Decoration.replace({
+          widget: new MapMenuWidget(
+            app, 
+            () => changeMapSettingsCallback(start, headerMatch), 
+            () => checkNotesCallback(start, end), 
+            () => updateNotesCallback(start, end), 
+            () => viewMindMapCallback(start, end),
+            false
           )
         })
       );
@@ -139,7 +166,6 @@ const getRanges = (doc: Text): number[][] => {
     const startMatch = mapTagRegex.exec(line);
     if (startMatch) {
       if (!inside) {
-        console.log("start", l);
         ranges.push([l, 0]);
         inside = true;
       } else {
@@ -149,7 +175,6 @@ const getRanges = (doc: Text): number[][] => {
     const endMatch = endMapTagRegex.exec(line);
     if (endMatch && inside) {
       if (inside) {
-        console.log("end", l);
         ranges[ranges.length - 1][1] = l;
         inside = false;
       } else {
