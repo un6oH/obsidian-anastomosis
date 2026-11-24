@@ -1,9 +1,9 @@
-import { addIcon, Editor, MarkdownView, Notice, Plugin, setIcon, WorkspaceLeaf } from 'obsidian';
+import { addIcon, App, Editor, MarkdownView, Notice, Plugin, setIcon, WorkspaceLeaf } from 'obsidian';
 import { createAnastomosisViewPlugin } from './view-plugin';
 import { VIEW_TYPE_MIND_MAP, MindMapView } from './mind-map-view';
 import { Settings, MindMapLayout, Warning, NoteGroup, MindMap, ListItem, WarningType, NoteList } from './types';
 import { errorTagOpen, errorTagClose, generateNoteString, parseListItem, listItemRegex, errorTagRegex, parseMapTag, generateCardString, generateMapString, endMapTagPattern } from './helpers';
-import { MapSettingsEditorModal, MindMapCreatorModal } from './modals';
+import { ErrorViewerModal, MapSettingsEditorModal, MindMapCreatorModal } from './modals';
 import { createAnastomosisStateField, mindMapRanges } from './state-field';
 import { createEmptyCard } from 'ts-fsrs';
 import { StateField } from '@codemirror/state';
@@ -32,7 +32,6 @@ export default class AnastomosisPlugin extends Plugin {
 		let mapIndex = createAnastomosisStateField(
 			this.app, 
 			(line: number, match: RegExpExecArray) => changeMapSettings(this, line, match), 
-			(start: number, end: number) => checkNotes(this, start, end),
 			(start: number, end: number) => updateNotes(this, start, end),
 			(start: number, end: number) => viewMindMap(this, start, end)
 		);
@@ -153,7 +152,7 @@ function changeMapSettings(plugin: Plugin, line: number, match: RegExpExecArray)
 
 // input: editor, start line, end line (end of doc or )
 // output list of items within range of the mind map tag
-function getListItems(editor: Editor, start: number, end: number): NoteList {
+function buildNoteList(editor: Editor, start: number, end: number): NoteList {
 	const listItems: ListItem[] = [];
   const groups: NoteGroup[] = [];
 	const warnings: Warning[] = [];
@@ -281,9 +280,26 @@ function getListItems(editor: Editor, start: number, end: number): NoteList {
 	return {listItems, groups, warnings};
 }
 
-function addErrorTags(editor: Editor, noteList: NoteList, start: number, end: number) {
-	new Notice(`${noteList.warnings.length} error(s) found.`);
+function removeErrorTags(editor: Editor, start: number, end: number) {
+	for (let l = start + 1; l < end; l++) {
+		const line = editor.getLine(l);
+		const match = errorTagRegex.exec(line);
 
+		if (!match) continue;
+
+		const indices: number[][] = (match as any).indices;
+		const from = indices[0][0];
+		const to = indices[0][1];
+
+		editor.replaceRange(
+			"", 
+			{ line: l, ch: from },
+			{ line: l, ch: to }
+		);
+	}
+}
+
+function addErrorTags(editor: Editor, noteList: NoteList) {
 	noteList.warnings.forEach(warning => {
 		const { group, type } = warning;
 		group.indices.map(i => noteList.listItems[i].line!).forEach(line => {
@@ -296,49 +312,26 @@ function addErrorTags(editor: Editor, noteList: NoteList, start: number, end: nu
 	});
 }
 
-export function dismissWarnings(editor: Editor, start: number, end: number) {
-	const doc = editor.getDoc();
-
-	for (let l = start + 1; l < end; l++) {
-		const line = doc.getLine(l);
-		const match = errorTagRegex.exec(line);
-
-		if (!match) continue;
-
-		const indices: number[][] = (match as any).indices;
-		const from = indices[1][0];
-		const to = indices[1][1];
-
-		editor.replaceRange(
-			"", 
-			{ line: l, ch: from },
-			{ line: l, ch: to }
-		);
+function checkNotes(editor: Editor, app: App, start: number, end: number, applyOption: 'update' | 'view', callback: () => void): NoteList | null {
+	removeErrorTags(editor, start, end);
+	const noteList = buildNoteList(editor, start, end);
+	if (noteList.warnings.length > 0) {
+		addErrorTags(editor, noteList);
+		new ErrorViewerModal(app, editor, noteList, applyOption, callback).open();
+		return null;
 	}
-}
-
-function checkNotes(plugin: Plugin, start: number, end: number) {
-	const editor = getEditor(plugin);
-	if (!editor) {
-		console.log("checkNotes(): could not find editor");
-		return;
-	}
-	dismissWarnings(editor, start, end);
-	const noteList = getListItems(editor, start, end);
-	addErrorTags(editor, noteList, start, end);
+	return noteList;
 }
 
 function updateNotes(plugin: Plugin, start: number, end: number) {
 	const editor = getEditor(plugin);
 	if (!editor) {
-		console.log("checkNotes(): could not find editor");
+		console.log("updateNotes(): could not find editor");
 		return;
 	}
-	dismissWarnings(editor, start, end);
-	const noteList = getListItems(editor, start, end);
-	if (noteList.warnings.length > 0) {
-		addErrorTags(editor, noteList, start, end);
-		console.log("updateNotes(): fix warnings before updating.");
+	const noteList = checkNotes(editor, plugin.app, start, end, 'update', () => updateNotes(plugin, start, end));
+	if (!noteList) {
+		console.log("updateNotes(): warnings in note list");
 		return;
 	}
 	
@@ -348,7 +341,6 @@ function updateNotes(plugin: Plugin, start: number, end: number) {
 		if (newItem.study && !newItem.card) {
 			newItem.card = createEmptyCard();
 		}
-		// console.log("updateNotes(): new item", newItem);
 
 		const line = newItem.line!;
 		const text = editor.getLine(line);
@@ -378,13 +370,17 @@ function updateNotes(plugin: Plugin, start: number, end: number) {
 }
 
 function viewMindMap(plugin: Plugin, start: number, end: number) {
-	const markdownView = getActiveMarkdownView(plugin);
-	if (!markdownView) {
-		console.log("No active MarkdownView");
+	const editor = getEditor(plugin);
+	if (!editor) {
+		console.log("viewMindMap(): could not find editor");
 		return;
 	}
-	const editor = markdownView.editor;
-	// checkNotes(editor, start, end);
+	removeErrorTags(editor, start, end);
+	const noteList = checkNotes(editor, plugin.app, start, end, 'view', () => viewMindMap(plugin, start, end));
+	if (!noteList) {
+		console.log("viewMindMap(): warnings in note list");
+		return;
+	}
 }
 
 export async function openMindMapView(plugin: AnastomosisPlugin, editor: Editor, mindMap: MindMap) {

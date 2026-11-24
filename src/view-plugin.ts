@@ -82,7 +82,7 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
             indices = indices.map((pair) => [pair[0] + from, pair[1] + from]);
             const start = indices[1][0];
             const end = indices[1][1];
-            const lineIndex = view.state.doc.lineAt(start).number;
+            const lineIndex = view.state.doc.lineAt(start).number - 1;
             if (!mindMapRanges.some(range => range[0] < lineIndex && lineIndex < range[1])) {
               continue;
             }
@@ -100,7 +100,7 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
             let indices: number[][] = (spaceMatch as any).indices;
             const start = from + indices[1][0];
             const end = from + indices[1][1];
-            const lineIndex = view.state.doc.lineAt(start).number;
+            const lineIndex = view.state.doc.lineAt(start).number - 1;
             if (!mindMapRanges.some(range => range[0] < lineIndex && lineIndex < range[1])) {
               continue;
             }

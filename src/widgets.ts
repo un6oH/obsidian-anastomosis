@@ -49,14 +49,12 @@ export class MapMenuWidget extends WidgetType {
   app: App;
   // editor callbacks
   changeMapSettingsButtonHandler: () => void;
-  checkNotesButtonHandler:  () => void;
   updateNotesButtonHandler: () => void;
   viewMindMapButtonHandler: () => void;
   header: boolean;
   constructor(
     app: App,
     changeMapSettingsButtonHandler: () => void, 
-    checkNotesButtonHandler: () => void,
     updateNotesButtonHandler: () => void,
     viewMindMapButtonHandler: () => void,
     header: boolean
@@ -64,7 +62,6 @@ export class MapMenuWidget extends WidgetType {
     super();
     this.app = app;
     this.changeMapSettingsButtonHandler = changeMapSettingsButtonHandler;
-    this.checkNotesButtonHandler = checkNotesButtonHandler;
     this.updateNotesButtonHandler = updateNotesButtonHandler;
     this.viewMindMapButtonHandler = viewMindMapButtonHandler;
     this.header = header;
@@ -164,26 +161,10 @@ export class NoteWidget extends WidgetType {
   }
 }
 
-const warningNames = [
-  "(Empty line)", 
-  "(Invalid format)", 
-  "(Duplicate relation)", 
-  "(Duplicate key word)", 
-  "(other key words referencing this also have children)", 
-  "(this key word references a key word that has children)", 
-  "(tag does not have associated content)", 
-  "(conflicting content associated with this tag)", 
-];
-
-const warningMessages: string[] = [];
-warningMessages[WarningType.EmptyLine] = "Empty line.";
-warningMessages[WarningType.Invalid] = "Invalid format.";
-warningMessages[WarningType.DuplicateKeyWord] = "";
-warningMessages[WarningType.DuplicateRelation] = "";
-warningMessages[WarningType.LinkConflict] = "Only one linked note can have children. Consolidate the children under one note or unlink the parents using \"*\" OR tags";
-warningMessages[WarningType.ContentConflict] = "Some notes with this tag have different associated content. Make sure all of the notes have the same content (case-insensitive) OR only one of the notes have content.";
-warningMessages[WarningType.ContentNotDefined] = "None of the notes with this tag have associated content.";
-warningMessages[WarningType.StudyConflict] = "Card does not match content type";
+const warningNames: string[] = [];
+warningNames[WarningType.LinkConflict] = "Link conflict";
+warningNames[WarningType.ContentNotDefined] = "Content not defined";
+warningNames[WarningType.ContentConflict] = "Content conflict";
 
 export class ErrorWidget extends WidgetType {
   indices: number[][];
@@ -202,7 +183,7 @@ export class ErrorWidget extends WidgetType {
     warningMessage.textContent = " " + warningNames[this.type] + " ";
 
     const deleteButton = document.createElement('a');
-    deleteButton.textContent = "delete";
+    deleteButton.textContent = "Delete note";
     deleteButton.addClass('widget-error-delete');
     // deleteButton.onclick = this.deleteLine;
     const newLineOffset = this.indices[0][0] == 0 ? 0 : -1;
@@ -215,7 +196,7 @@ export class ErrorWidget extends WidgetType {
     });
 
     const okButton = document.createElement('a');
-    okButton.textContent = "OK";
+    okButton.textContent = "Dismiss";
     okButton.addClass('widget-error-dismiss');
     // okButton.onclick = this.dismissError;
     okButton.onclick = () => view.dispatch({

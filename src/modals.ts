@@ -1,7 +1,7 @@
 import { EditorView } from '@codemirror/view';
-import { App, ButtonComponent, Editor, Modal, Setting, SuggestModal, TextComponent, ToggleComponent } from 'obsidian';
+import { App, ButtonComponent, Editor, EditorPosition, Modal, Setting, SuggestModal, TextComponent, ToggleComponent } from 'obsidian';
 import { createEmptyCard, generatorParameters, State } from 'ts-fsrs';
-import { ListItem, MindMap, Note, NoteList } from './types';
+import { ListItem, MindMap, Note, NoteGroup, NoteList, WarningType } from './types';
 import { parseNumberArray, generateMapString, parseListItem, canStudy, generateNoteString, cardTagOpen, cardTagClose, parseNote } from './helpers';
 import AnastomosisPlugin from './main';
 
@@ -69,7 +69,6 @@ export class MindMapCreatorModal extends Modal {
 		new Setting(this.contentEl)
 			.addButton((btn) => btn
 				.setButtonText("Create")
-				.setCta()
 				.onClick(() => {
 					this.close();
 					editorCallback(map);
@@ -126,14 +125,12 @@ export class ViewMindMapModal extends Modal {
 		new Setting(this.contentEl)
 			.addButton((button) => button
 				.setButtonText("Update")
-				.setCta()
 				.onClick(() => {
 					// new UpdateNotesModal(plugin.app, editor).open();
 					// update notes
 				}))
 			.addButton((button) => button
 				.setButtonText("Let's go!")
-				.setCta()
 				.onClick(() => {
 					plugin.openMindMapView(mindMap);
 					this.close();
@@ -189,7 +186,6 @@ export class MapSettingsEditorModal extends Modal {
 			.addButton((btn) => {
 				btn
 					.setButtonText('OK')
-					.setCta()
 					.onClick(() => {
 						this.updateSettings(editor, mindMap, line, indices[1][0], indices[1][1]);
 						this.close();
@@ -251,7 +247,6 @@ export class NoteEditorModal extends Modal {
 			.addButton((button) =>
 				button
 					.setButtonText("Reset")
-					.setCta()
 					.onClick(() => {
 						contentField.setValue(note.content);
 						newNote.content = note.content;
@@ -304,7 +299,6 @@ export class NoteEditorModal extends Modal {
 			)
 			.addButton((button) => button
 				.setButtonText("Clear")
-				.setCta()
 				.onClick(() => {
 					idField.setValue("");
 					newNote.id = undefined;
@@ -312,7 +306,6 @@ export class NoteEditorModal extends Modal {
 			)
 			.addButton((button) => button
 				.setButtonText("Search")
-				.setCta()
 				.onClick(() => {
 					new IdSuggestModal(app, view, note.content, 
 						(referenceNote: Note) => {
@@ -384,19 +377,16 @@ export class NoteEditorModal extends Modal {
 			.addButton(btn =>
 				btn
 					.setButtonText('Dismiss changes')
-					.setCta()
 					.onClick(() => this.close())
 			)
 			.addButton(btn =>
 				applyChangesButton = btn
 					.setButtonText('Apply changes')
-					.setCta()
 					.onClick(() => {
 						this.close();
 						updateCallback(newNote);
 					})
 			);
-		return;
 	}
 }
 
@@ -443,11 +433,186 @@ class IdSuggestModal extends SuggestModal<ListItem> {
 	}
 }
 
+function lineDescription(index: number, noteList: NoteList) {
+	const item = noteList.listItems[index];
+	let desc = `Line ${item.line! + 1}: `;
+	desc += item.listNumber ? item.listNumber + ". " : "- ";
+	desc += item.content;
+	if (item.id !== undefined) desc += " #" + item.id;
+	if (item.card) desc += " + Card";
+	return desc;
+}
+
 export class ErrorViewerModal extends Modal {
-	constructor(app: App, editor: Editor, noteList: NoteList) {
+	constructor(app: App, editor: Editor, noteList: NoteList, applyOption: 'update' | 'view', callback: () => void) {
 		super(app);
 
 		this.setTitle("Errors");
 
+		const items = noteList.warnings.map(warning => warning.group.indices).flat().map(i => noteList.listItems[i]);
+		let newItems: {
+			content: string, id: string | undefined
+		}[] = items.map(note => {
+			return {
+				content: note.content, 
+				id: note.id, 
+			};
+		});
+		let n = 0;
+		noteList.warnings.forEach(warning => {
+			switch(warning.type) {
+				case WarningType.LinkConflict:
+					new Setting(this.contentEl)
+						.setHeading()
+						.setName("Link conflict")
+						.setDesc("Only one note with a given ID should have children. Unlink parents OR put all children under one note OR give a unique ID to each parent.");
+					warning.group.indices.forEach((index) => {
+						let idField: TextComponent;
+						const item = noteList.listItems[index];
+						let i = n;
+						new Setting(this.contentEl)
+							.setName(lineDescription(index, noteList))
+							.addToggle((toggle) =>
+								toggle
+									.setValue(item.id === "") // blank # means force unlink
+									.onChange((unlink) => {
+										if (unlink) {
+											newItems[i].id = "";
+											idField.setPlaceholder("linking disabled").setValue("");
+										} else {
+											newItems[i].id = item.id ?? undefined;
+											let newText = item.id ?? "";
+											idField.setPlaceholder(newText).setValue(newText);
+										}
+										idField.setDisabled(unlink);
+									})
+							)
+							.addText((text) =>
+								idField = text
+									.setPlaceholder(item.id === "" ? "linking disabled" : (item.id ?? ""))
+									.setValue(item.id ?? "")
+									.setDisabled(item.id === "")
+									.onChange((value) => {
+										let validId = value.replace(/[^a-zA-Z0-9]/, '');
+										idField.setValue(validId);
+										if (validId === "") {
+											newItems[i].id = undefined;
+										} else {
+											newItems[i].id = validId;
+										}
+									})
+							);
+						n++;
+					});
+				break;
+				case WarningType.ContentConflict:
+					new Setting(this.contentEl)
+						.setHeading()
+						.setName("Content conflict")
+						.setDesc("The same ID has been assigned to notes with different content. Set the notes to have the same content OR give unique IDs to different notes.");
+					let m = n;
+					new Setting(this.contentEl)
+						.setName("Set content for all")
+						.addText(text => 
+							text
+								.onChange((value) => {
+									const content = value.trim();
+									for (let i = m; i < m + warning.group.indices.length; i++) {
+										newItems[i].content = content;
+									}
+								})
+						);
+					warning.group.indices.forEach((index) => {
+						let idField: TextComponent;
+						const item = noteList.listItems[index];
+						let i = n;
+						new Setting(this.contentEl)
+							.setName(lineDescription(index, noteList))
+							.addToggle((toggle) =>
+								toggle
+									.setValue(item.id === "") // blank # means force unlink
+									.onChange((unlink) => {
+										if (unlink) {
+											newItems[i].id = "";
+											idField.setPlaceholder("linking disabled").setValue("");
+										} else {
+											newItems[i].id = item.id ?? undefined;
+											let newText = item.id ?? "";
+											idField.setPlaceholder(newText).setValue(newText);
+										}
+										idField.setDisabled(unlink);
+									})
+							)
+							.addText((text) =>
+								idField = text
+									.setPlaceholder(item.id === "" ? "linking disabled" : (item.id ?? ""))
+									.setValue(item.id ?? "")
+									.setDisabled(item.id === "")
+									.onChange((value) => {
+										let validId = value.replace(/[^a-zA-Z0-9]/, '');
+										idField.setValue(validId);
+										if (validId === "") {
+											newItems[i].id = undefined;
+										} else {
+											newItems[i].id = validId;
+										}
+									})
+							);
+						n++;
+					});
+				break;
+				case WarningType.ContentNotDefined:
+					new Setting(this.contentEl)
+						.setHeading()
+						.setName("Content not defined")
+						.setDesc("These notes have an ID but no associated content. Assign contents for these notes");
+					warning.group.indices.forEach((index) => {
+						let i = n;
+						const item = noteList.listItems[index];
+						new Setting(this.contentEl)
+							.setName(lineDescription(index, noteList))
+							.addText((text) =>
+								text
+									.onChange((value) => {
+										const content = value.trim();
+										newItems[i].content = content;
+								})
+							);
+						n++;
+					});
+				break;
+			}
+		});
+
+		new Setting(this.contentEl)
+			.addButton(btn =>
+				btn
+					.setButtonText('Dismiss')
+					.onClick(() => this.close())
+			)
+			.addButton(btn =>
+				btn
+					.setButtonText(`Apply changes and ${applyOption === 'update' ? "update cards" : "view mind map"}`)
+					.onClick(() => {
+						let edits: {
+							replacement: string,
+							from: EditorPosition,
+							to: EditorPosition
+						}[] = [];
+						items.forEach((item, i) => {
+							item.content = newItems[i].content;
+							item.id = newItems[i].id;
+							const line = item.line!;
+							edits[i] = {
+								replacement: generateNoteString(item), 
+								from: { line, ch: item.indices![3][0] },
+								to: { line, ch: item.indices![3][1] }
+							}
+						});
+						edits.forEach(({replacement, from, to}) => editor.replaceRange(replacement, from, to));
+						this.close();
+						callback();
+					})
+			);
 	}
 }

@@ -52,15 +52,15 @@ export interface MindMapLayout {
 }
 
 export enum WarningType {
-  EmptyLine, 
-  Invalid, 
-  DuplicateRelation, 
-  DuplicateKeyWord, 
+  // EmptyLine, 
+  // Invalid, 
+  // DuplicateRelation, 
+  // DuplicateKeyWord, 
   LinkConflict, 
-  LinkConflictReference, 
+  // LinkConflictReference, 
   ContentNotDefined, 
   ContentConflict, 
-  StudyConflict
+  // StudyConflict
 }
 
 export interface Warning {
