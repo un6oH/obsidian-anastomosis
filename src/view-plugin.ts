@@ -24,6 +24,9 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
 
       buildDecorations(view: EditorView): DecorationSet {
         const mindMapRanges = view.state.field(ranges);
+        if (mindMapRanges.length == 0) {
+          return Decoration.none;
+        }
 
         const builder = new RangeSetBuilder<Decoration>();
         const decorations: { start: number, end: number, deco: Decoration }[] = [];
@@ -34,7 +37,6 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
           // sliceString does not include original text. excludes image tags
           let lineStart = from;
           let lineEnd = 0;
-          let lines: Line[] = [];
           while (lineStart < to) {
             let line = view.state.doc.lineAt(lineStart);
             lineEnd = line.to;
@@ -58,22 +60,6 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
               }
             }
           }
-          /* for (let line of lines) {
-            let noteMatch = noteRegex.exec(line.text);
-            if (noteMatch) {
-              let indices = (noteMatch as any).indices;
-              indices = indices.map((pair: number[]) => pair ? [pair[0] + line.from, pair[1] + line.from] : undefined);
-
-              const start = indices[6][0] - cardTagOpen.length;
-              const end = indices[6][1] + cardTagClose.length;
-
-              const deco = Decoration.replace({
-                widget: new NoteDataWidget(app, noteMatch, indices),
-                inclusive: false
-              });
-              decorations.push({ start, end, deco });
-            }
-          } */
 
           let errorMatch;
           const errorRegex = RegExp(errorPattern, 'dgm');

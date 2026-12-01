@@ -1,6 +1,6 @@
-import { FSRSParameters, Card, generatorParameters } from "ts-fsrs";
+import { FSRSParameters, Card } from "ts-fsrs";
 
-export interface ListItem { // undifferentiated list item
+export interface Note { // undifferentiated list item
   level: number;
   listNumber: number;
 	content: string;
@@ -9,13 +9,6 @@ export interface ListItem { // undifferentiated list item
   card: Card | undefined;
   line: number | undefined;
   indices: number[][] | undefined;
-}
-
-// note to be included in the mind map
-// stores information about the note and its location in the document
-// passed to mind map view
-export interface Note extends ListItem {
-  
 }
 
 // stores content, index, and level of every instance of the same content
@@ -28,27 +21,18 @@ export interface NoteGroup {
 }
 
 export interface NoteList {
-	listItems: ListItem[];
+	notes: Note[];
   groups: NoteGroup[];
 	warnings: Warning[]; // list of types
 }
 
 export interface MindMap {
   title: string;
-  studySettings: FSRSParameters; 
-  notes: Note[];
-  groups: NoteGroup[];
+  studySettings: FSRSParameters;
 }
 
 export interface Settings {
-  layouts: MindMapLayout[];
-}
-
-export interface MindMapLayout {
-  path: string;
-  ids: string[];
-  xCoords: number[];
-  yCoords: number[];
+  // layouts: MindMapLayout[];
 }
 
 export enum WarningType {

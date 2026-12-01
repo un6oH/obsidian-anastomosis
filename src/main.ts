@@ -1,16 +1,14 @@
-import { addIcon, App, Editor, MarkdownView, Notice, Plugin, setIcon, WorkspaceLeaf } from 'obsidian';
+import { Editor, MarkdownView, Notice, Plugin, TFile, WorkspaceLeaf } from 'obsidian';
 import { createAnastomosisViewPlugin } from './view-plugin';
 import { VIEW_TYPE_MIND_MAP, MindMapView } from './mind-map-view';
-import { Settings, MindMapLayout, Warning, NoteGroup, MindMap, ListItem, WarningType, NoteList } from './types';
-import { errorTagOpen, errorTagClose, generateNoteString, parseListItem, listItemRegex, errorTagRegex, parseMapTag, generateCardString, generateMapString, endMapTagPattern } from './helpers';
-import { ErrorViewerModal, MapSettingsEditorModal, MindMapCreatorModal } from './modals';
-import { createAnastomosisStateField, mindMapRanges } from './state-field';
+import { Settings, Warning, NoteGroup, MindMap, Note, WarningType, NoteList } from './types';
+import { errorTagOpen, errorTagClose, generateNoteString, parseListItem, listItemRegex, errorTagRegex, parseMapTag, generateMapString, endMapTagPattern, mapTagRegex } from './helpers';
+import { ErrorViewerModal, MapSettingsEditorModal, MindMapCreatorModal, ViewMindMapModal } from './modals';
+import { createMindMapDecorationStateField, createMindMapRangesStateField } from './state-field';
 import { createEmptyCard } from 'ts-fsrs';
-import { StateField } from '@codemirror/state';
-import { DecorationSet } from '@codemirror/view';
 
 const DEFAULT_SETTINGS = {
-	layouts: [], 
+	// layouts: [], 
 }
 
 export default class AnastomosisPlugin extends Plugin {
@@ -21,24 +19,26 @@ export default class AnastomosisPlugin extends Plugin {
 		console.log("plugin loaded.");
 
 		await this.loadSettings().then(() => {
-			if (this.settings.layouts.length > 0) {
-				const paths = this.settings.layouts.map((layout) => layout.path);
-				// console.log("Loaded saved layouts for:", paths);
-			} else {
-				// console.log("No saved layouts");
-			}
+			// if (this.settings.layouts.length > 0) {
+			// 	const paths = this.settings.layouts.map((layout) => layout.path);
+			// 	// console.log("Loaded saved layouts for:", paths);
+			// } else {
+			// 	// console.log("No saved layouts");
+			// }
 		});
-		
-		let mapIndex = createAnastomosisStateField(
+
+		const mindMapRanges = createMindMapRangesStateField(/* (hasMindMap: boolean) => this.processMindMapFrontMatter(hasMindMap) */)
+		let mindMapDecorations = createMindMapDecorationStateField(
 			this.app, 
+			mindMapRanges, 
 			(line: number, match: RegExpExecArray) => changeMapSettings(this, line, match), 
 			(start: number, end: number) => updateNotes(this, start, end),
-			(start: number, end: number) => viewMindMap(this, start, end)
+			(start: number, end: number) => updateNotes(this, start, end, true)
 		);
 
 		this.registerEditorExtension([
 			createAnastomosisViewPlugin(this.app, mindMapRanges), 
-			mapIndex,
+			mindMapDecorations,
 			mindMapRanges, 
 		]);
 
@@ -52,21 +52,20 @@ export default class AnastomosisPlugin extends Plugin {
 			id: 'mindmapeditor-create-mindmap-template', 
 			name: 'Create new mind map', 
 			editorCallback: (editor: Editor) => {
-				new MindMapCreatorModal(this.app, editor.getSelection(), (map: MindMap) => {
+				new MindMapCreatorModal(this.app, editor.getSelection().replace('\n', ' '), (map: MindMap) => {
+					const from = editor.getCursor('from');
+					const to = editor.getCursor('to');
 					const text = `${generateMapString(map)}\n\n${endMapTagPattern}`;
-					editor.replaceSelection(text);
+					// editor.replaceSelection(text);
+					editor.replaceRange(text, from, to);
 					const pos = editor.getCursor();
 					editor.setCursor({
 						line: pos.line - 1,
 						ch: 0
-					})
+					});
 				}).open();
 			}
 		});
-
-		// graph-star icon by karsa-mistmere (Lucide)
-		addIcon('graph-star', `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-graph-star"><path d="m12.342 9.316 1.764-3.527"/><path d="m12.59 14.545 2.35 3.759"/><path d="m13.982 12.332 4.03.447"/><path d="M5.414 17.586 8.88 14.12"/><path d="M9.025 9.742 5.317 5.505"/><circle cx="11" cy="12" r="3"/><circle cx="15" cy="4" r="2"/><circle cx="16" cy="20" r="2"/><circle cx="20" cy="13" r="2"/><circle cx="4" cy="19" r="2"/><circle cx="4" cy="4" r="2"/></svg>`);
-		this.addRibbonIcon('graph-star', 'Anastomosis: Open mind map viewer', () => this.openMindMapView());
 	}
 
 	onunload() {}
@@ -81,43 +80,6 @@ export default class AnastomosisPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
-	}
-
-	async openMindMapView(mindMap?: MindMap) {
-		const filePath = this.app.workspace.activeEditor?.file?.path!;
-		// console.log(filePath);
-		let layoutIndex = this.settings.layouts.findIndex((layout) => layout.path === filePath);
-		const layout: MindMapLayout = {
-			path: filePath, 
-			ids: layoutIndex != -1 ? this.settings.layouts[layoutIndex].ids : [],
-			xCoords: layoutIndex != -1 ? this.settings.layouts[layoutIndex].xCoords : [],
-			yCoords: layoutIndex != -1 ? this.settings.layouts[layoutIndex].yCoords : [], 
-		}
-
-		const workspace = this.app.workspace;
-
-		let leaf: WorkspaceLeaf | null = null;
-		const leaves = workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-
-		if (leaves.length > 0) {
-			// A leaf with our view already exists, use that
-			console.log("studyMindMap() leaf with view exists");
-			leaf = leaves[0];
-		} else {
-			// Our view could not be found in the workspace, create a new leaf
-			console.log("studyMindMap() leaf with view does not exist");
-			leaf = workspace.getLeaf('window');
-			await leaf.setViewState({ type: VIEW_TYPE_MIND_MAP, active: true });
-		}
-
-		// "Reveal" the leaf in case it is in a collapsed sidebar
-		await workspace.revealLeaf(leaf);
-		const view = leaf.view as MindMapView;
-		
-		if (mindMap) {
-			console.log(mindMap);
-			await view.loadGraph(mindMap, layout, () => {}, (layout: MindMapLayout) => saveLayout(this, layout));
-		}
 	}
 }
 
@@ -134,7 +96,7 @@ function getEditor(plugin: Plugin): Editor | null {
 	return markdownView.editor;
 }
 
-function changeMapSettings(plugin: Plugin, line: number, match: RegExpExecArray) {
+function changeMapSettings(plugin: AnastomosisPlugin, line: number, match: RegExpExecArray) {
 	const editor = getEditor(plugin);
 	if (!editor) {
 		console.log("changeMapSettings(): could not find editor");
@@ -142,7 +104,7 @@ function changeMapSettings(plugin: Plugin, line: number, match: RegExpExecArray)
 	}
 	const mindMap = parseMapTag(match[1]);
 	if (!mindMap) {
-		new Notice("Mind map is not properly defined.");
+		new Notice("Anastomosis: Mind map is not properly defined.");
 		console.log("changeMapSettings(): mind map is improperly defined.");
 		return;
 	}
@@ -153,10 +115,10 @@ function changeMapSettings(plugin: Plugin, line: number, match: RegExpExecArray)
 // input: editor, start line, end line (end of doc or )
 // output list of items within range of the mind map tag
 function buildNoteList(editor: Editor, start: number, end: number): NoteList {
-	const listItems: ListItem[] = [];
+	const listItems: Note[] = [];
   const groups: NoteGroup[] = [];
 	const warnings: Warning[] = [];
-	const createGroup = (item: ListItem, index: number) => {
+	const createGroup = (item: Note, index: number) => {
 		groups.push({
 			content: item.content.toLowerCase(), 
 			id: item.id,
@@ -277,7 +239,7 @@ function buildNoteList(editor: Editor, start: number, end: number): NoteList {
 		}
 	});
 
-	return {listItems, groups, warnings};
+	return {notes: listItems, groups, warnings};
 }
 
 function removeErrorTags(editor: Editor, start: number, end: number) {
@@ -302,7 +264,7 @@ function removeErrorTags(editor: Editor, start: number, end: number) {
 function addErrorTags(editor: Editor, noteList: NoteList) {
 	noteList.warnings.forEach(warning => {
 		const { group, type } = warning;
-		group.indices.map(i => noteList.listItems[i].line!).forEach(line => {
+		group.indices.map(i => noteList.notes[i].line!).forEach(line => {
 			const text = editor.getLine(line);
 			editor.replaceRange(
 				`${errorTagOpen}${type}${errorTagClose}`, 
@@ -312,32 +274,33 @@ function addErrorTags(editor: Editor, noteList: NoteList) {
 	});
 }
 
-function checkNotes(editor: Editor, app: App, start: number, end: number, applyOption: 'update' | 'view', callback: () => void): NoteList | null {
-	removeErrorTags(editor, start, end);
-	const noteList = buildNoteList(editor, start, end);
-	if (noteList.warnings.length > 0) {
-		addErrorTags(editor, noteList);
-		new ErrorViewerModal(app, editor, noteList, applyOption, callback).open();
-		return null;
-	}
-	return noteList;
-}
+// function checkNotes(editor: Editor, app: App, start: number, end: number, applyOption: 'update' | 'view', callback: () => void): NoteList | null {
+// 	removeErrorTags(editor, start, end);
+// 	const noteList = buildNoteList(editor, start, end);
+// 	if (noteList.warnings.length > 0) {
+// 		addErrorTags(editor, noteList);
+// 		new ErrorViewerModal(app, editor, noteList, applyOption, callback).open();
+// 		return null;
+// 	}
+// 	return noteList;
+// }
 
-function updateNotes(plugin: Plugin, start: number, end: number) {
+function updateNotes(plugin: AnastomosisPlugin, start: number, end: number, view = false) {
 	const editor = getEditor(plugin);
 	if (!editor) {
 		console.log("updateNotes(): could not find editor");
 		return;
 	}
-	const noteList = checkNotes(editor, plugin.app, start, end, 'update', () => updateNotes(plugin, start, end));
-	if (!noteList) {
-		console.log("updateNotes(): warnings in note list");
+	removeErrorTags(editor, start, end);
+	const noteList = buildNoteList(editor, start, end);
+	if (noteList.warnings.length > 0) {
+		addErrorTags(editor, noteList);
+		new ErrorViewerModal(plugin.app, editor, noteList, view ? 'view' : 'update', () => updateNotes(plugin, start, end, view)).open();
 		return;
 	}
-	
-	new Notice("Creating cards... (this may take a few seconds)");
 
-	for (let newItem of noteList.listItems) {
+	let updates = 0;
+	for (let newItem of noteList.notes) {
 		if (newItem.study && !newItem.card) {
 			newItem.card = createEmptyCard();
 		}
@@ -346,7 +309,7 @@ function updateNotes(plugin: Plugin, start: number, end: number) {
 		const text = editor.getLine(line);
 		const match = listItemRegex.exec(text);
 		if (!match) {
-			console.log("No list item at line", line);
+			console.log("updateNotes(): No list item at line", line);
 			continue;
 		}
 		const oldItem = parseListItem(match);
@@ -362,43 +325,48 @@ function updateNotes(plugin: Plugin, start: number, end: number) {
 				{ line: line, ch: start },
 				{ line: line, ch: end }
 			);
+			updates++;
 		}
 	}
 
-	console.log(`updateNotes(): updated ${noteList.listItems.length} notes`);
-	new Notice(`Updated ${noteList.listItems.length} notes`);
+	updates ? new Notice(`Anastomosis: Updated ${updates} notes`) : new Notice(`Anastomosis: No updates.`);
+
+	if (view) {
+		viewMindMap(plugin, start, end);
+	}
 }
 
-function viewMindMap(plugin: Plugin, start: number, end: number) {
+async function viewMindMap(plugin: AnastomosisPlugin, start: number, end: number) {
 	const editor = getEditor(plugin);
 	if (!editor) {
 		console.log("viewMindMap(): could not find editor");
 		return;
 	}
-	removeErrorTags(editor, start, end);
-	const noteList = checkNotes(editor, plugin.app, start, end, 'view', () => viewMindMap(plugin, start, end));
-	if (!noteList) {
-		console.log("viewMindMap(): warnings in note list");
+	const noteList = buildNoteList(editor, start, end);
+
+	const header = mapTagRegex.exec(editor.getLine(start));
+	if (!header) {
+		console.log("viewMindMap(): header not found at start");
 		return;
 	}
-}
-
-export async function openMindMapView(plugin: AnastomosisPlugin, editor: Editor, mindMap: MindMap) {
-	const filePath = plugin.app.workspace.activeEditor?.file?.path!;
-	// console.log(filePath);
-	let layoutIndex = plugin.settings.layouts.find((layout) => layout.path === filePath);
-	const layout: MindMapLayout = {
-		path: filePath, 
-		ids: layoutIndex ? layoutIndex.ids : [],
-		xCoords: layoutIndex ? layoutIndex.xCoords : [],
-		yCoords: layoutIndex ? layoutIndex.yCoords : [], 
+	const mindMap = parseMapTag(header[1]);
+	if (!mindMap) {
+		console.log("viewMindMap(): header does not contain valid mind map");
+		return;
+	}
+	const file = plugin.app.workspace.activeEditor?.file;
+	if (!file) {
+		console.log("openMindMapView(): could not get file");
+		return;
 	}
 
-	const workspace = plugin.app.workspace;
+	new ViewMindMapModal(plugin, mindMap, file, noteList.notes, () => openMindMapView(plugin, mindMap, file, noteList)).open();
+}
 
+async function openMindMapView(plugin: AnastomosisPlugin, mindMap: MindMap, file: TFile, noteList: NoteList) {
+	const workspace = plugin.app.workspace;
 	let leaf: WorkspaceLeaf | null = null;
 	const leaves = workspace.getLeavesOfType(VIEW_TYPE_MIND_MAP);
-
 	if (leaves.length > 0) {
 		// A leaf with our view already exists, use that
 		console.log("studyMindMap() leaf with view exists");
@@ -406,26 +374,11 @@ export async function openMindMapView(plugin: AnastomosisPlugin, editor: Editor,
 	} else {
 		// Our view could not be found in the workspace, create a new leaf
 		console.log("studyMindMap() leaf with view does not exist");
-		leaf = workspace.getLeaf('window');
+		leaf = workspace.getLeaf('tab');
 		await leaf.setViewState({ type: VIEW_TYPE_MIND_MAP, active: true });
 	}
 
-	// "Reveal" the leaf in case it is in a collapsed sidebar
-	console.log(mindMap);
 	await workspace.revealLeaf(leaf);
 	const view = leaf.view as MindMapView;
-	await view.loadGraph(mindMap, layout, () => {}, (layout: MindMapLayout) => saveLayout(plugin, layout));
-}
-
-async function saveLayout(plugin: AnastomosisPlugin, layout: MindMapLayout) {
-	const index = plugin.settings.layouts.findIndex((l) => l.path === layout.path);
-	if (index != -1) {
-		plugin.settings.layouts[index] = layout;
-	} else {
-		plugin.settings.layouts.push(layout);
-		console.log("saveLayout(): added new layout. Saved layouts:", new Array(plugin.settings.layouts.length).fill(0).map((_, i) => plugin.settings.layouts[i].path));
-	}
-	plugin.saveData(plugin.settings)
-		.then(() => console.log("Layout saved:", layout.path))
-		.catch((error) => console.log("Could not save layout. Error:", error));
-}
+	view.loadMindMap(plugin, mindMap, file, noteList);
+};

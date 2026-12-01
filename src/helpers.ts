@@ -1,5 +1,5 @@
 import { generatorParameters, createEmptyCard, FSRSParameters, Card, State } from "ts-fsrs";
-import { Note, MindMap, ListItem } from "./types";
+import { Note, MindMap } from "./types";
 import { interpolateRainbow, style } from "d3";
 
 // any list delimiter with a non-whitespace character
@@ -75,10 +75,8 @@ export function parseMapTag(text: string): MindMap | null {
 		w: parameters[6] !== "" ? parseNumberArray(parameters[6]) : undefined, 
 	};
 	return { 
-		title: parameters[0] ? parameters[0] : "Untitled", 
+		title: parameters[0] ? parameters[0] : "Untitled",
 		studySettings: generatorParameters(props),
-		notes: [], // placeholder
-		groups: [],
 	};
 }
 
@@ -93,7 +91,7 @@ export function canStudy(content: string): boolean {
 }
 
 // input: string that matched with listItemRegex
-export function parseListItem(match: RegExpExecArray): ListItem {
+export function parseListItem(match: RegExpExecArray): Note {
 	let level = match[1].length;
 	let listNumber = parseListNumber(match[2]);
 
@@ -160,18 +158,31 @@ export function parseCard(tag: string): Card | undefined {
 	return card;
 }
 
-const NOTE_ID_MAX_LENGTH = 12;
-// const pastedImageRegexGlobal = RegExp(pastedImagePattern, 'gm');
+const NOTE_ID_MAX_LENGTH = 16;
 export function toNoteID(str: string, title: boolean = false): string {
-	// console.log("toNoteID() string:", str);
-	const imageMatch = imageRegex.exec(str);
-	if (imageMatch) {
-		return imageMatch[1];
+	const imageRegex = RegExp(imagePattern, 'g');
+	let imageMatch;
+	const images: string[] = [];
+	while((imageMatch = imageRegex.exec(str)) !== null) {
+		images.push(imageMatch[1]);
 	}
-
-	const alphaNumeric = str.replace(/[^a-zA-Z0-9]/g, ''); 
-	const lowercase = alphaNumeric.toLowerCase();
-	return lowercase
+	let text = str.split(RegExp(`\\!\\[\\[.*?\\.png(?:\\|\\d+)?\\]\\]`));
+	
+	let result = "";
+	text.forEach((t, i) => {
+		let lower = t.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+		if (lower.length > NOTE_ID_MAX_LENGTH) {
+			let short = "";
+			for (let i = 0; short.length < NOTE_ID_MAX_LENGTH; i += (lower.length - 1) / NOTE_ID_MAX_LENGTH) {
+				short += lower.charAt(Math.round(i));
+			}
+			result += short;
+		} else {
+			result += lower;
+		}
+		result += images[i] ?? "";
+	});
+	return result;
 }
 
 export function generateCardString(card: Card, includeTags = true): string {

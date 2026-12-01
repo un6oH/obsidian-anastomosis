@@ -1,7 +1,7 @@
 import { EditorView } from '@codemirror/view';
-import { App, ButtonComponent, Editor, EditorPosition, Modal, Setting, SuggestModal, TextComponent, ToggleComponent } from 'obsidian';
+import { App, ButtonComponent, Editor, EditorPosition, Modal, Setting, SuggestModal, TextComponent, TFile, ToggleComponent } from 'obsidian';
 import { createEmptyCard, generatorParameters, State } from 'ts-fsrs';
-import { ListItem, MindMap, Note, NoteGroup, NoteList, WarningType } from './types';
+import { Note, MindMap, NoteList, WarningType } from './types';
 import { parseNumberArray, generateMapString, parseListItem, canStudy, generateNoteString, cardTagOpen, cardTagClose, parseNote } from './helpers';
 import AnastomosisPlugin from './main';
 
@@ -11,12 +11,8 @@ export class MindMapCreatorModal extends Modal {
 
 		this.setTitle("Create a mind map");
 		const map: MindMap = {
-			title: title ? title : "Untitled",
-			// separateHeadings: false, 
-			// crosslink: true, 
+			title: title ?? "Untitled",
 			studySettings: generatorParameters(),
-			notes: [],
-			groups: []
 		}
 
 		new Setting(this.contentEl)
@@ -78,13 +74,16 @@ export class MindMapCreatorModal extends Modal {
 }
 
 export class ViewMindMapModal extends Modal {
-	constructor(plugin: AnastomosisPlugin, editor: Editor, mindMap: MindMap) {
+	constructor(plugin: AnastomosisPlugin, mindMap: MindMap, file: TFile, notes: Note[], openMindMapCallback: () => void) {
 		super(plugin.app);
 
 		this.setTitle("Study " + mindMap.title);
 
+		new Setting(this.contentEl)
+			.setDesc("ID: " + file.path + ":" + mindMap.title);
+
 		let newCount = 0, learningCount = 0, reviewCount = 0;
-		mindMap.notes.forEach((note) => {
+		notes.forEach((note) => {
 			if (!note.card) return;
 			switch (note.card.state) {
 				case State.New: newCount++; break;
@@ -92,10 +91,6 @@ export class ViewMindMapModal extends Modal {
 				case State.Review: reviewCount++; break;
 			}
 		});
-
-		new Setting(this.contentEl)
-			.setHeading()
-			.setName("Progress:");
 
 		new Setting(this.contentEl)
 			.setName("New:")
@@ -119,20 +114,10 @@ export class ViewMindMapModal extends Modal {
 			);
 
 		new Setting(this.contentEl)
-			.setHeading()
-			.setName("Settings:");
-
-		new Setting(this.contentEl)
 			.addButton((button) => button
-				.setButtonText("Update")
+				.setButtonText("Study mind map")
 				.onClick(() => {
-					// new UpdateNotesModal(plugin.app, editor).open();
-					// update notes
-				}))
-			.addButton((button) => button
-				.setButtonText("Let's go!")
-				.onClick(() => {
-					plugin.openMindMapView(mindMap);
+					openMindMapCallback();
 					this.close();
 				}));
 	}
@@ -215,18 +200,16 @@ export class NoteEditorModal extends Modal {
 		let studyToggle: ToggleComponent;
 		let applyChangesButton: ButtonComponent;
 
-		let title = "Edit Note: ";
-		title += note.content;
+		let title = "Edit note";
+		// title += note.content;
 		this.setTitle(title);
 
 		// displays path
 		const pathDisplay = new Setting(this.contentEl)
 			.setDesc("show path here");
 
-		// settings
 		new Setting(this.contentEl)
 			.setName("Content")
-			// .setDesc("Warning: changing content may disconnect linked notes")
 			.addText((text) =>
 				contentField = text
 					.setPlaceholder(note.content)
@@ -256,6 +239,10 @@ export class NoteEditorModal extends Modal {
 					})
 			)
 
+		/* display segment of mind map */
+		new Setting(this.contentEl)
+			.setDesc("formatted content - shown and hidden");
+
 		new Setting(this.contentEl)
 			.setName("Force unlink")
 			.setDesc("Node will not merge with similar nodes")
@@ -276,7 +263,7 @@ export class NoteEditorModal extends Modal {
 			);
 
 		new Setting(this.contentEl)
-			.setName('ID')
+			.setName('Tag')
 			.setDesc("Add a new tag or search existing tags. Letters and numbers only")
 			.addText((text) =>
 				idField = text
@@ -362,9 +349,9 @@ export class NoteEditorModal extends Modal {
 			createEl('p', { text: `Last Reviewed: ${card.last_review ? card.last_review.toString() : "Not studied yet"}` }),
 		)
 		new Setting(this.contentEl)
-			.setName("Other card information")
-			.setHeading()
-			.setDesc(info);
+			.setName("Spaced repetition properties")
+			.setDesc(info)
+			.setClass('modal-card-properties');
 
 		const unlockCardSettings = () => {
 			dueDateSetting.setDisabled(false);
@@ -390,9 +377,9 @@ export class NoteEditorModal extends Modal {
 	}
 }
 
-class IdSuggestModal extends SuggestModal<ListItem> {
-	callback: (item: ListItem) => void;
-	items: ListItem[];
+class IdSuggestModal extends SuggestModal<Note> {
+	callback: (item: Note) => void;
+	items: Note[];
 	defaultQuery: string;
 	constructor(app: App, view: EditorView, defaultQuery: string, callback: (note: Note) => void) {
 		super(app)
@@ -413,7 +400,7 @@ class IdSuggestModal extends SuggestModal<ListItem> {
 		}
 	}
 
-	getSuggestions(query: string): ListItem[] {
+	getSuggestions(query: string): Note[] {
 		let q = query ? query : this.defaultQuery;
 		q = q.toLowerCase();
 		return this.items.filter((item) =>
@@ -422,19 +409,19 @@ class IdSuggestModal extends SuggestModal<ListItem> {
 		);
 	}
 
-	renderSuggestion(item: ListItem, el: HTMLElement): void {
+	renderSuggestion(item: Note, el: HTMLElement): void {
 		el.createEl('div', { text: item.content + " #" + item.id + (item.study ? " + Note" : "") });
 		// el.createEl('small', { text: "show path here" });
 	}
 
-	onChooseSuggestion(item: ListItem, evt: MouseEvent | KeyboardEvent): void {
+	onChooseSuggestion(item: Note, evt: MouseEvent | KeyboardEvent): void {
 		this.callback(item);
 		this.close();
 	}
 }
 
 function lineDescription(index: number, noteList: NoteList) {
-	const item = noteList.listItems[index];
+	const item = noteList.notes[index];
 	let desc = `Line ${item.line! + 1}: `;
 	desc += item.listNumber ? item.listNumber + ". " : "- ";
 	desc += item.content;
@@ -449,7 +436,7 @@ export class ErrorViewerModal extends Modal {
 
 		this.setTitle("Errors");
 
-		const items = noteList.warnings.map(warning => warning.group.indices).flat().map(i => noteList.listItems[i]);
+		const items = noteList.warnings.map(warning => warning.group.indices).flat().map(i => noteList.notes[i]);
 		let newItems: {
 			content: string, id: string | undefined
 		}[] = items.map(note => {
@@ -468,7 +455,7 @@ export class ErrorViewerModal extends Modal {
 						.setDesc("Only one note with a given ID should have children. Unlink parents OR put all children under one note OR give a unique ID to each parent.");
 					warning.group.indices.forEach((index) => {
 						let idField: TextComponent;
-						const item = noteList.listItems[index];
+						const item = noteList.notes[index];
 						let i = n;
 						new Setting(this.contentEl)
 							.setName(lineDescription(index, noteList))
@@ -524,7 +511,7 @@ export class ErrorViewerModal extends Modal {
 						);
 					warning.group.indices.forEach((index) => {
 						let idField: TextComponent;
-						const item = noteList.listItems[index];
+						const item = noteList.notes[index];
 						let i = n;
 						new Setting(this.contentEl)
 							.setName(lineDescription(index, noteList))
@@ -568,7 +555,7 @@ export class ErrorViewerModal extends Modal {
 						.setDesc("These notes have an ID but no associated content. Assign contents for these notes");
 					warning.group.indices.forEach((index) => {
 						let i = n;
-						const item = noteList.listItems[index];
+						const item = noteList.notes[index];
 						new Setting(this.contentEl)
 							.setName(lineDescription(index, noteList))
 							.addText((text) =>

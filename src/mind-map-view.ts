@@ -1,8 +1,9 @@
-import { ItemView, Notice, WorkspaceLeaf } from 'obsidian';
-import { MindMap, MindMapLayout, Note, NoteGroup } from './types';
-import { colour, formatContent } from './helpers';
+import { ItemView, Notice, parseYaml, TFile, WorkspaceLeaf } from 'obsidian';
+import { MindMap, Note, NoteList } from './types';
+import { colour, formatContent, toNoteID } from './helpers';
 import * as d3 from 'd3';
-import { Card, fsrs, FSRS, Grade, Grades, IPreview, Rating, show_diff_message } from 'ts-fsrs';
+import { fsrs, FSRS, Grade, Grades, IPreview, Rating, show_diff_message } from 'ts-fsrs';
+import AnastomosisPlugin from './main';
 
 export const VIEW_TYPE_MIND_MAP = 'mind-map-view';
 const MIN_ALPHA = 0.005;
@@ -22,36 +23,32 @@ const STROKE_DASHARRAYS = [
 
 interface Node extends d3.SimulationNodeDatum {
   id: string; // path in root\parent\self format 
-  index: number; // 0-based index assigned by forceS
+  // index: number; // 0-based index assigned by forces()
   content: Element; // display for viewing or revealed answer
   hidden: Element; // display for hidden answer
   collideRadius: number; // radius to allow space for text
   level: number; // level in list hierarchy. 0 if root
-  // cardOriginIndex: number, // deprecated
   listNumber: number; // number in ordered list. 0 if unordered
-  // study: boolean; // deprecated
-  // centre: boolean; // deprecated
-  // links: number[]; // deprecated
-  linksTo: number[]; // indices of links to this node
-  linksFrom: number[]; // indices of links from this node
-  // hasStudyableChildren: boolean; // deprecated
+  linksTo: Link[]; // links to this node
+  linksFrom: Link[]; // links from this node
+  mindMap: StudyMindMap;
 }
 
 interface Link extends d3.SimulationLinkDatum<Node> {
-  index: number;
-  source: string | Node;
-  // sourceIndex: number; // deprecated. use source.index
-  target: string | Node;
-  // targetIndex: number; // deprecated. use target.index
+  // index: number;
+  // source: string | Node;
+  // target: string | Node;
   level: number; // level in list hierarchy. 0 if root
   parent: string | Node; // reference to parent note
-  card: Card | null;
+  // card: Card | undefined;
   reviewed: boolean; // true if no card
+  mindMap: StudyMindMap;
+  note: Note;
 }
 
-interface Chain {
-  parent: string; // id of parent
-  nodes: string[] // array of nodes in the chain
+interface OrderedList {
+  parentId: string; // id of parent
+  nodeIds: string[] // array of nodes in the chain
 }
 
 enum ViewMode {
@@ -71,17 +68,41 @@ interface Transform {
   k: number, 
 }
 
+interface MindMapLayout {
+  mindMaps: string[]; // mind map ids
+  nodes: LayoutNode[];
+}
+
+interface LayoutNode {
+  id: string, 
+  x: number,
+  y: number,
+}
+
+interface StudyMindMap {
+  title: string;
+  id: string;
+  fsrs: FSRS;
+}
+
+function createButton(textContent: string, clickHandler: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.textContent = textContent;
+  button.addEventListener('click', clickHandler);
+  return button;
+}
+
 export class MindMapView extends ItemView {
   // mind map
-  mindMap: MindMap = {} as MindMap;
-  nodes: Node[] = [];
-  links: Link[] = [];
-  selectedParent: Node | null = null;
-  interactableNodes: Node[] = [];
-  interactableLinks: Link[] = [];
+  mindMaps: StudyMindMap[];
+  notes: Note[];
+  nodes: Node[];
+  links: Link[];
+  selectedParent: Node | null;
+  interactableNodes: Node[];
+  interactableLinks: Link[];
   
   // spaced repetition
-  fsrs: FSRS = {} as FSRS;
   now: Date = new Date();
   cardPreview: IPreview = {} as IPreview;
   selectedNode: Node | null = null;
@@ -94,10 +115,8 @@ export class MindMapView extends ItemView {
   g: d3.Selection<SVGGElement, unknown, null, undefined> = {} as d3.Selection<SVGGElement, unknown, null, undefined>;
   link: d3.Selection<SVGLineElement, Link, SVGGElement, unknown> = {} as d3.Selection<SVGLineElement, Link, SVGGElement, unknown>;
   node: d3.Selection<SVGCircleElement, Node, SVGGElement, unknown> = {} as d3.Selection<SVGCircleElement, Node, SVGGElement, unknown>;
-  label: d3.Selection<SVGTextElement, Node, SVGElement, unknown> = {} as d3.Selection<SVGTextElement, Node, SVGElement, unknown>;
   zoom: d3.ZoomBehavior<SVGSVGElement, unknown> = {} as d3.ZoomBehavior<SVGSVGElement, unknown>;
   
-  // graph interaction
   ratingInterfaceAnchor: HTMLElement = {} as HTMLElement;
   ratingInterface: HTMLElement = {} as HTMLElement;
   ratingInterfaceOffset = 0; // amount to lower interface to show the content
@@ -132,9 +151,6 @@ export class MindMapView extends ItemView {
   simulationRunning = false;
   simulationButtonHandler = () => this.toggleSimulation();
 
-  createGraphButton: Element = {} as Element;
-  createGraphButtonHandler = () => this.createGraph();
-
   nextNodeButton: Element = {} as Element;
   nextNodeButtonHandler = () => {};
 
@@ -142,15 +158,21 @@ export class MindMapView extends ItemView {
   toggleLabelButton: Element = {} as Element;
   toggleLabelButtonHandler = () => this.toggleLabels();
 
-
-  layout: MindMapLayout = {} as MindMapLayout;
   saveProgressCallback = () => {};
   saveLayoutCallback = (layout: MindMapLayout) => {};
 
-  sized = true;
+  sized = false;
 
   constructor(leaf: WorkspaceLeaf) {
     super(leaf);
+
+    this.mindMaps = [];
+    this.notes = [];
+    this.nodes = [];
+    this.links = [];
+    this.selectedParent = null;
+    this.interactableNodes = [];
+    this.interactableLinks = [];
   }
 
   getViewType() {
@@ -158,45 +180,23 @@ export class MindMapView extends ItemView {
   }
 
   getDisplayText() {
-    return 'Mind map';
+    return 'Anastomosis: Mind map viewer';
   }
 
   async onOpen() {
     this.graphContainer = document.createElement('div');
     this.graphContainer.addClass('mind-map-view-graph-container');
 
-    this.studyButton = document.createElement('button');
-    this.studyButton.textContent = "Study";
-    this.studyButton.addEventListener('click', this.studyButtonHandler);
-
-    this.searchTypeButton = document.createElement('button');
-    this.searchTypeButton.textContent = "Search type: Depth-first";
-    this.searchTypeButton.addEventListener('click', this.searchTypeButtonHandler);
-
-    this.viewModeButton = document.createElement('button');
-    this.viewModeButton.textContent = `Mode: ${ViewMode[this.viewMode]}`;
-    this.viewModeButton.addEventListener('click', this.viewModeButtonHandler);
-
-    this.simulationButton = document.createElement('button');
-    this.simulationButton.textContent = "Run simulation";
-    this.simulationButton.addEventListener('click', this.simulationButtonHandler);
-
-    this.createGraphButton = document.createElement('button');
-    this.createGraphButton.textContent = "Create graph";
-    this.createGraphButton.addEventListener('click', this.createGraphButtonHandler);
-
-    this.nextNodeButton = document.createElement('button');
-    this.nextNodeButton.textContent = "Go to next node";
-    this.nextNodeButtonHandler = () => {
+    this.studyButton = createButton("Study", this.studyButtonHandler);
+    this.searchTypeButton = createButton("Search type: Depth-first", this.searchTypeButtonHandler);
+    this.viewModeButton = createButton(`Mode: ${ViewMode[this.viewMode]}`, this.viewModeButtonHandler);
+    this.simulationButton = createButton("Run simulation", this.simulationButtonHandler)
+    this.nextNodeButton = createButton("Go to next node", () => {
       this.changeViewMode(ViewMode.Study);
-      this.goToNextNode()
-    };
-    this.nextNodeButton.addEventListener('click', this.nextNodeButtonHandler);
-
-    this.toggleLabelButton = document.createElement('button');
-    this.toggleLabelButton.textContent = "Hide labels";
-    this.toggleLabelButton.addEventListener('click', this.toggleLabelButtonHandler);
-
+      this.goToNextNode();
+    });
+    this.toggleLabelButton = createButton("Hide labels", this.toggleLabelButtonHandler);
+    
     this.ratingInterfaceAnchor = document.createElement('div');
     this.ratingInterfaceAnchor.addClass('mind-map-rating-interface-anchor');
     this.ratingInterface = document.createElement('div');
@@ -237,14 +237,9 @@ export class MindMapView extends ItemView {
       actionsContainer.appendChild(this.searchTypeButton);
       actionsContainer.appendChild(this.viewModeButton);
       actionsContainer.appendChild(this.simulationButton);
-      actionsContainer.appendChild(this.createGraphButton);
-      // actionsContainer.appendChild(this.nextNodeButton);
       actionsContainer.appendChild(this.toggleLabelButton);
     }
 
-    // this.containerEl.addEventListener('keypress', this.keyPressHandler);
-    // this.containerEl.setAttribute('tabindex', '0');
-    // this.containerEl.focus();
     container.setAttribute('tabindex', '0');
     (container as HTMLElement).focus();
     this.registerDomEvent(container as HTMLElement, 'keypress', (ev: KeyboardEvent) => this.keyPressHandler(ev));
@@ -260,26 +255,35 @@ export class MindMapView extends ItemView {
     this.viewModeButton.remove();
     this.simulationButton.removeEventListener('click', this.simulationButtonHandler);
     this.simulationButton.remove();
-    this.createGraphButton.removeEventListener('click', this.createGraphButtonHandler);
-    this.createGraphButton.remove();
     this.nextNodeButton.removeEventListener('click', this.nextNodeButtonHandler);
     this.nextNodeButton.remove();
-    this.simulation.stop();
+    if (this.simulation.nodes.length !== 0) {
+      this.simulation.stop();
+    }
+  }
+
+  onResize() {
+    this.width = this.graphContainer.clientWidth;
+    this.height = this.graphContainer.clientHeight;
+    if (this.simulation.nodes.length !== 0) {
+      this.svg.attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height]);
+      this.zoom = this.zoom.extent([[-this.width / 2, -this.height / 2], [this.width / 2, this.height / 2]]);
+      this.focusNodes();
+    }
   }
 
   keyPressHandler(event: KeyboardEvent) {
-    console.log("keyPressHandler()");
     switch (event.key) {
       case '[':
         this.minFontSize = Math.max(6, this.minFontSize - 2);
         this.nodes.forEach(node => {
-          this.labelAnchors[node.index].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px");
+          this.labelAnchors[node.index!].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px");
         });
         console.log("minFontSize:", this.minFontSize);
         break;
       case ']':
         this.minFontSize += 2;
-        this.nodes.forEach(node => this.labelAnchors[node.index].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px"));
+        this.nodes.forEach(node => this.labelAnchors[node.index!].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px"));
         console.log("minFontSize:", this.minFontSize);
         break;
     }
@@ -303,156 +307,122 @@ export class MindMapView extends ItemView {
     }
   }
 
-  onResize() {
-    this.setZoom();
-  }
-
-  setZoom() {
-    this.width = this.graphContainer.clientWidth;
-    this.height = this.graphContainer.clientHeight;
-    console.log("setZoom()", this.width, this.height);
-    this.svg.attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height]);
-    this.zoom = this.zoom.extent([[-this.width / 2, -this.height / 2], [this.width / 2, this.height / 2]]);
-    this.focusNodes();
-  }
-
-  async loadGraph(mindMap: MindMap, layout: MindMapLayout, saveProgressCallback: () => void, saveLayoutCallback: (layout: MindMapLayout) => void) {
-    this.loadMindMap(mindMap, layout, saveProgressCallback, saveLayoutCallback);
-    this.createGraph();
-    console.log("loadGraph() sized:", this.sized);
-    if (!this.sized) {
-      this.setZoom();
-    } else {
-      this.sized = false;
-    }
-  }
-
-  async loadMindMap(mindMap: MindMap, layout: MindMapLayout, saveProgressCallback: () => void, saveLayoutCallback: (layout: MindMapLayout) => void) {
-    console.log("loadMindMap() mindMap.notes:", mindMap.notes);
-    this.mindMap = mindMap;
-    this.layout = layout;
-    this.saveProgressCallback = saveProgressCallback;
-    this.saveLayoutCallback = saveLayoutCallback;
-    this.fsrs = fsrs(this.mindMap.studySettings);
+  async loadMindMap(plugin: AnastomosisPlugin, mindMap: MindMap, file: TFile, noteList: NoteList) {
+    console.log("loadMindMap(): noteList", noteList);
+    const studyMindMap = {
+      title: mindMap.title, 
+      id: file.path + ":" + mindMap.title,
+      fsrs: fsrs(mindMap.studySettings), 
+    };
+    this.mindMaps.push(studyMindMap);
+    const offset = this.notes.length;
+    this.notes.push(...noteList.notes);
     
-    const presetLayout = layout.ids.length != 0;
-
-    this.nodes = [];
-    this.links = [];
-    const originIds: string[] = [];
+	  const vault = plugin.app.vault;
+    let layoutNodes: LayoutNode[] = [];
+    const layoutFilePath = "anastomosis-layouts\\" + file.path;
+    const layoutFile = vault.getFileByPath(layoutFilePath);
+    if (layoutFile) {
+      const yaml = await vault.cachedRead(layoutFile);
+      layoutNodes = parseYaml(yaml).nodes;
+    }
+    const presetLayout = layoutNodes.length > 0;
 
     // add central node (title)
     let centreNode = {} as Node;
     let content = document.createElement('span');
-    content.textContent = this.mindMap.title;
-    // console.log("centre node content:", content);
+    content.textContent = mindMap.title;
     content.addClass('mind-map-label-title');
     centreNode = {
-      id: this.mindMap.title, 
-      index: 0, 
+      id: studyMindMap.id,
       content, 
       hidden: content, 
-      collideRadius: Math.sqrt(this.mindMap.title.length) * fontSize(this.minFontSize, this.maxFontScale, 0), 
+      collideRadius: Math.sqrt(mindMap.title.length) * fontSize(this.minFontSize, this.maxFontScale, 0), 
       level: 0,
       listNumber: 0, 
       linksTo: [], 
       linksFrom: [], 
-      x: 0, 
-      y: 0, 
-      fx: 0, 
-      fy: 0, 
+      mindMap: studyMindMap, 
     }
     this.nodes.push(centreNode);
-    originIds.push("");
 
-    // preprocessing
-    const groups: NoteGroup[] = [];
-    const chains: Chain[] = [];
-    let nodeIndex = 0;
-    for (let note of this.mindMap.notes) {
-      // find chains
-      const listNumber = note.listNumber;
-      if (listNumber == 0) {
-        nodeIndex++;
-        continue;
-      }
-
-      // let id = toPathString(note.props.path);
-      let path = mindMap.tree[nodeIndex];
-      let id = path.join('-');
-      let parent = path.slice(0, -1).join('-');
-      if (path.length == 1) { // primary node that can be studied
-        parent = centreNode.id;
-      }
-
-      // add to chain array
-      // console.log("loadMindMap() parent:", parent, id);
-      const chainIndex = chains.findIndex((chain) => chain.parent === parent);
-      if (chainIndex != -1) {
-        chains[chainIndex].nodes[listNumber - 1] = id; // assign chain
-      } else {
-        let i = chains.push({
-          parent: parent, 
-          nodes: []
-        });
-        chains[i - 1].nodes[listNumber - 1] = id;
-      }
-
-      nodeIndex++;
+    // create path tree
+    const paths: string[][] = [];
+    let path: string[] = [studyMindMap.id];
+    for (let note of noteList.notes) {
+      let id = toNoteID(note.content);
+      path = path.slice(0, note.level + 1);
+      path.push(id);
+      paths.push(path);
     }
 
-    // verify chains
-    console.log("loadMindMap() chains:", chains)
-    for (let chain of chains) {
-      for (let i = 0; i < chain.nodes.length; i++) {
-        if (chain.nodes[i] === undefined) {
-          console.log("loadMindMap() Error: chain entry missing.", chain);
-          return;
-        }
+    // index ordered lists
+    const orderedLists: OrderedList[] = [];
+    noteList.notes.forEach((item, i) => {
+      const listNumber = item.listNumber;
+      if (listNumber == 0) return;
+
+      let path = paths[i];
+      let id = path.join('\\');
+      let parentId = path.slice(0, -1).join('\\');
+
+      const chainIndex = orderedLists.findIndex((chain) => chain.parentId === parentId);
+      if (chainIndex != -1) {
+        orderedLists[chainIndex].nodeIds[listNumber - 1] = id; // assign chain
+      } else {
+        let index = orderedLists.push({
+          parentId, 
+          nodeIds: [],
+        });
+        orderedLists[index - 1].nodeIds[listNumber - 1] = id;
+      }
+    });
+    // verify
+    console.log("loadMindMap() ordered lists:", orderedLists)
+    for (let list of orderedLists) {
+      if (list.nodeIds.some(id => id === undefined)) {
+        console.log("loadMindMap() Error: list entry missing.", list);
+        return;
       }
     }
 
     // populate nodes and links
-    nodeIndex = 0;
-    let linkIndex = 0;
     const now = new Date();
-    for (let note of this.mindMap.notes) {
-      // console.log("loadMindMap() note", note);
-      let nodeId: string;
-      const path = mindMap.tree[nodeIndex];
+    noteList.notes.forEach((_, i) => {
+      const note = this.notes[offset + i];
+      const path = paths[i];
+      let id;
       
       // check crosslinks
       let newNode = true;
-      if (note.id && this.mindMap.map.crosslink) {
-        const groupIndex = groups.findIndex((group) => group.id === note.id);
-        const refIndex = groups[groupIndex].ref;
-        // const ref = this.mindMap.notes[refIndex];
-        nodeId = mindMap.tree[refIndex].join('-');
-        newNode = refIndex == nodeIndex; // only make one new node per group
+      if (note.id) {
+        const group = noteList.groups.find((group) => group.id === note.id);
+        if (group) {
+          id = paths[group.ref].join('\\');
+          newNode = i == group.ref;
+        } else {
+          id = paths[i].join('\\');
+        }
       } else {
-        nodeId = path.join('-');
-        // check for duplicates
-        if (!this.nodes.every((node) => node.id !== nodeId)) newNode = false;
+        id = path.join('\\');
       }
-      nodeIndex++;
+
+      const listNumber = note.listNumber;
+      let parentId = path.slice(0, -1).join('\\');
+      let sourceId = parentId;
+      if (listNumber > 1) { // node in a chain
+        let list = orderedLists.find((group) => group.parentId === parentId);
+        if (!list) {
+          console.log("loadMindMap() list not found", paths, note, path);
+        }
+        parentId = list!.nodeIds[listNumber - 2];
+      }
 
       const level = path.length - 1;
-      const study = note.card;
-      const listNumber = note.listNumber;
-      let source = path.length == 1 ? centreNode!.id : path.slice(0, -1).join('-');
-      const origin = source;
-      if (listNumber > 1) { // node in a chain
-        let chainIndex = chains.findIndex((group) => group.parent === source);
-        source = chains[chainIndex].nodes[listNumber - 2];
-      }
-
-      // console.log("loadMindMap()", newNode);
       if (newNode) { // only add unique nodes
-        const {content, hidden} = formatContent(document, note.content, this.viewImage);
-        // console.log(note.content, content, hidden);
+        const { content, hidden } = formatContent(document, note.content, this.viewImage);
         const node: Node = {
-          id: nodeId, 
-          index: this.nodes.length, 
+          id, 
           content, 
           hidden,
           collideRadius: collideRadius(note.content), 
@@ -460,90 +430,76 @@ export class MindMapView extends ItemView {
           listNumber, 
           linksTo: [], 
           linksFrom: [], 
+          mindMap: studyMindMap, 
         };
         if (presetLayout) {
-          const index = layout.ids.findIndex((value) => value === nodeId);
-          if (index != -1) {
-            node.x = layout.xCoords[index];
-            node.y = layout.yCoords[index];
+          const layoutNode = layoutNodes.find(node => node.id === id);
+          if (layoutNode) {
+            node.x = layoutNode.x;
+            node.y = layoutNode.y;
           }
         }
-        // console.log("loadMindMap() new node", node);
         this.nodes.push(node);
-        originIds.push(origin);
       }
 
-      // separate headings
-      if (mindMap.map.separateHeadings && path.length == 1) continue;
-
+      const study = note.card ? true : false;
       this.links.push({
-        index: linkIndex, 
-        source, 
-        // sourceIndex: 0, 
-        parent: source, 
-        target: nodeId, 
-        // targetIndex: 0, 
-        level: listNumber > 1 ? level : level - 1, 
-        card: note.card, 
+        source: sourceId, 
+        target: id, 
+        level, 
+        parent: parentId, 
         reviewed: study ? note.card!.due > now : true, 
+        mindMap: studyMindMap, 
+        note,
       });
-      linkIndex++;
-    }
+    });
 
-    originIds.forEach((id, i) => {
-      if (id) {
-        const nodeIndex = this.nodes.findIndex((node) => node.id === id);
-        if (nodeIndex == -1) {
-          console.log("loadMindMap() node origin not found:", id, this.nodes.findIndex((node) => node.id === id));
-          return;
-        }
+    this.links.forEach((link, i) => {
+      const sourceNode = this.nodes.find(node => node.id === link.source);
+      if (sourceNode) {
+        sourceNode.linksFrom.push(link);
+      } else {
+        console.log("loadMindMap() source node not found", link.source);
+      }
+      const targetNode = this.nodes.find(node => node.id === link.target);
+      if (targetNode) {
+        targetNode.linksTo.push(link);
+      } else {
+        console.log("loadMindMap() target node not found", link.target);
+      }
+      const parentNode = this.nodes.find(node => node.id === link.parent);
+      if (parentNode) {
+        link.parent = parentNode;
+      } else {
+        console.log("loadMindMap() parent node not found", link.parent);
       }
     });
 
-    for (let i = 0; i < this.links.length; i++) {
-      const sourceId = this.links[i].source as string;
-      const sourceNode = this.nodes.find(node => node.id === sourceId);
-      const targetId = this.links[i].target as string;
-      const targetNode = this.nodes.find(node => node.id === targetId);
-      if (!sourceNode || !targetNode) {
-        console.log("loadMindMap() node(s) not found:", sourceId, targetId);
-        continue;
-      }
+    console.log("loadMindMap() nodes:", this.nodes);
+    console.log("loadMindMap() links:", this.links);
 
-      // this.links[i].sourceIndex = sourceNode.index;
-      // this.links[i].targetIndex = targetNode.index;
-      // this.links[i].cardOrigin = targetNode.listNumber ? targetNode.cardOriginIndex : sourceNode.index;
-      this.nodes[sourceNode.index].linksTo.push(i);
-      // if (this.links[i].card) this.nodes[sourceNode.index].hasStudyableChildren = true;
-    }
-
-    // console.log(this.nodes);
-    // console.log(this.links);
-    // console.log(originIds);
+    this.createGraph();
   }
 
   async createGraph() {
-    const presetLayout = this.layout.ids.length != 0;
-    console.log("MindMapView.createGraph(): preset layout:", presetLayout);
-
     this.graphContainer.empty();
 
     this.graphContainer.appendChild(this.labelContainer);
     this.graphContainer.appendChild(this.ratingInterfaceAnchor);
 
     this.simulation = d3.forceSimulation<Node>(this.nodes)
-      // .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id))
-      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(0.2))
+      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id))
       .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize * 0.75).strength(0.05))
-      .force('center', d3.forceCenter().strength(this.mindMap.map.separateHeadings ? 1 : 0))
-      .force('x', d3.forceX().strength(0.005))
-      .force('y', d3.forceY().strength(0.005))
-      .force('charge', d3.forceManyBody().strength(this.mindMap.map.separateHeadings ? -10 : -30).distanceMin(120))
-      .alpha(presetLayout ? 0 : INITIAL_ALPHA)
+      .force('center', d3.forceCenter())
+      // .force('x', d3.forceX().strength(0.005))
+      // .force('y', d3.forceY().strength(0.005))
+      .force('charge', d3.forceManyBody().strength(-30).distanceMin(120))
+      .alpha(INITIAL_ALPHA)
       .alphaDecay(INITIAL_ALPHADECAY)
       .alphaMin(MIN_ALPHA)
       .on('tick', () => this.updateGraph());
-    // this.simulation.stop();
+
+    // console.log("createGraph() links", this.links);
 
     this.width = this.sized ? this.graphContainer.clientWidth : 800;
     this.height = this.sized ? this.graphContainer.clientHeight : 600;
@@ -559,7 +515,7 @@ export class MindMapView extends ItemView {
       .selectAll<SVGLineElement, Link>('line')
       .data(this.links)
       .join('line')
-        .attr('id', d => d.index)
+        .attr('id', d => d.index!)
         // .attr('stroke', d => d.card ? cardStateColours[d.card.state] : (d.level == -1 ? "gray" : colour(d.level)))
         // .attr('stroke', d => d.level == -1 ? "gray" : colour(d.level))
         .attr('stroke', d => linkStroke(this.viewMode, d))
@@ -572,7 +528,7 @@ export class MindMapView extends ItemView {
       .data(this.nodes)
       .join('circle')
         .attr('id', d => d.id)
-        .attr('nodeIndex', d => d.index)
+        .attr('nodeIndex', d => d.index!)
         .attr('fill', d => nodeFill(this.viewMode, d, this.links))
         .attr('r', d => nodeRadius(d))
         .attr("stroke", "white")
@@ -627,6 +583,10 @@ export class MindMapView extends ItemView {
       .scaleExtent(SCALE_EXTENT)
       .on("zoom", (event) => this.zoomed(event));
     this.svg.call(this.zoom);
+
+    if (!this.sized) {
+      this.onResize();
+    }
   }
 
   handleBackgroundClick() {
@@ -636,9 +596,6 @@ export class MindMapView extends ItemView {
   }
 
   handleNodeClick(event: any, node: Node) {
-    const clickedLabel = this.labels[node.index].cloneNode(true);
-    // console.log("clicked node label:", clickedLabel);
-    // console.log("clicked node label now:", this.labels[node.index]);
     switch (this.viewMode) {
       case ViewMode.Arrange: 
         break;
@@ -665,13 +622,13 @@ export class MindMapView extends ItemView {
       console.log("studyNodeInteract() error: link does not exist. interactable:", this.interactableLinks, "node:", node);
       return;
     }
-    const card = link.card;
+    const card = link.note.card;
     if (!card) {
       console.log("studyNodeInteract() error: card does not exist.");
       return;
     }
     this.selectedLink = link;
-    this.cardPreview = this.fsrs.repeat(card, this.now);
+    this.cardPreview = node.mindMap.fsrs.repeat(card, this.now);
     this.selectedNode = node;
     this.interactableNodes.remove(node);
     this.interactableLinks.remove(link);
@@ -679,14 +636,14 @@ export class MindMapView extends ItemView {
     const nodeSvg = this.node.filter((_, i) => i == node.index);
     nodeSvg.attr('stroke-width', 0);
     // this.labels[node.index].show();
-    this.labels[node.index].replaceChildren(node.content);
+    this.labels[node.index!].replaceChildren(node.content);
     this.showRatingInterface(event, node);
   }
 
   showRatingInterface(event: any, node: Node) {
     const x = node.x! * xStretch;
     const y = node.y!;
-    this.ratingInterfaceOffset = this.labels[node.index].clientHeight / 2 + 10;
+    this.ratingInterfaceOffset = this.labels[node.index!].clientHeight / 2 + 10;
     console.log("showRatingInterface() offset:", this.ratingInterfaceOffset);
     this.ratingInterface.show();
     this.ratingInterfaceAnchor.style.left = (this.width / 2 + (x * this.transform.k) + this.transform.x).toString() + "px";
@@ -707,13 +664,13 @@ export class MindMapView extends ItemView {
   }
 
   handleRatingInput(grade: Grade) {
-    this.selectedLink!.card = this.cardPreview[grade].card;
+    this.selectedLink!.note.card = this.cardPreview[grade].card;
     // console.log(`handleRatingInput() ${this.links[this.selectedLinkIndex!].source} -> ${this.links[this.selectedLinkIndex!].target}; new card:`, this.links[this.selectedLinkIndex!].card);
     console.log(
       "handleRatingInput() studied:", 
       this.selectedLink!.source, "->", this.selectedLink!.target, 
       "rating:", grade,
-      "new card:", this.selectedLink!.card
+      "new card:", this.selectedLink!.note.card
     );
     this.deselect();
     if (this.interactableNodes.length == 0) this.goToNextNode();
@@ -748,28 +705,21 @@ export class MindMapView extends ItemView {
     if (this.simulation.alpha() < MIN_ALPHA) this.saveLayout();
   }
 
-  saveLayout() {
+  async saveLayout() {
     let id: string;
     let x: number;
     let y: number;
     const layout = {} as MindMapLayout;
-    layout.path = this.layout.path;
-    layout.ids = [];
-    layout.xCoords = [];
-    layout.yCoords = [];
+    layout.mindMaps = this.mindMaps.map(mindMap => mindMap.id);
+    layout.nodes = [];
     for (const node of this.nodes) {
       id = node.id;
       x = Math.round(node.x!);
       y = Math.round(node.y!);
-      
-      layout.ids.push(id);
-      layout.xCoords.push(x);
-      layout.yCoords.push(y);
+      layout.nodes.push({ id, x, y });
     }
-    this.layout = layout;
 
-    console.log("saveLayout()", this.layout);
-    this.saveLayoutCallback(layout);
+    // save to layout file
   }
 
   zoomed(event: d3.D3ZoomEvent<SVGSVGElement, unknown>) {
@@ -786,15 +736,13 @@ export class MindMapView extends ItemView {
 
     this.node
       .attr("transform", transform)
-      // .attr('r', d => nodeRadius(d) / k)
-      // .attr("stroke-width", (d, i) => this.interactableNodes.contains(i) ? 2 / k : 0);
       .attr("stroke-width", (d, i) => /* this.interactableNodes.contains(i) ? 1 : */ 0)
       .each((d, i) => {
         const tx = d.x! * xStretch * k;
         const ty = d.y! * k;
         this.labelAnchors[i].style.left = tx.toString() + "px";
         this.labelAnchors[i].style.top = ty + "px";
-        this.labelAnchors[i].style.fontSize = fontSize(this.minFontSize * k, this.minFontSize * this.maxFontScale * k, d.level);
+        // this.labelAnchors[i].style.fontSize = fontSize(this.minFontSize * k, this.minFontSize * this.maxFontScale * k, d.level);
       });
       
     this.link
@@ -811,91 +759,21 @@ export class MindMapView extends ItemView {
     this.labelContainer.style.top = (this.height / 2 + y).toString() + "px";
   }
 
-  getNodes(node: Node, backDepth: number, forwardDepth: number): Node[] {
-    const nodes: Node[] = [];
-    let parentNodes: Node[] = [node];
-    let childNodes: Node[] = [node];
-
-    let startIndex = 0;
-    let newIndex = 0;
-    for (let d = 0; d < backDepth; d++) {
-      newIndex = parentNodes.length;
-      parentNodes.slice(startIndex).forEach((node) => {
-        const links = this.links.filter((link) => (link.target as Node).id === node.id);
-        parentNodes.push(...links.map((link) => link.source as Node));
-      });
-      startIndex = newIndex;
-    }
-    childNodes.push(node);
-    startIndex = 0;
-    for (let i = 0; i < forwardDepth; i++) {
-      newIndex = childNodes.length;
-      childNodes.slice(startIndex).forEach((node) => {
-        const links = this.links.filter((link) => (link.source as Node).id === node.id);
-        childNodes.push(...links.map((link) => link.target as Node));
-      });
-      startIndex = newIndex;
-    }
-    parentNodes.forEach((test) => {
-      if (nodes.findIndex((node) => node.id === test.id) == -1) nodes.push(test);
-    });
-    childNodes.forEach((test) => {
-      if (nodes.findIndex((node) => node.id === test.id) == -1) nodes.push(test);
-    });
-
-    return nodes;
-  }
-
-  getRelatedNodes(node: Node, backDepth: number, forwardDepth: number): Node[] {
-    let nodes: Node[] = []; // final list of nodes
-    let parents: Node[] = [node]; // parent nodes, parents of parents, to back depth
-    let children: Node[] = [node]; // child nodes, children of children, to forward depth
-
-    let startIndex = 0; // start of index list to branch from
-    let newIndex = 0;
-    for (let d = 0; d < backDepth; d++) {
-      newIndex = parents.length; 
-      parents.slice(startIndex).forEach(node => {
-        const linksToNode = this.links.filter(link => link.target == node);
-        const parentNodes = linksToNode.map(link => link.parent as Node);
-        parents.push(...parentNodes);
-      });
-    }
-    startIndex = 0;
-    for (let d = 0; d < forwardDepth; d++) {
-      newIndex = children.length;
-      children.slice(startIndex).forEach((node) => {
-        const linksFromNode = this.links.filter(link => link.source == node || link.parent == node);
-        children.push(...linksFromNode.map(link => link.target as Node));
-      });
-      startIndex = newIndex; // start from the new nodes next iteration
-    }
-    parents.forEach(node => {
-      if (!nodes.contains(node)) nodes.push(node);
-    });
-    children.forEach(node => {
-      if (!nodes.contains(node)) nodes.push(node);
-    });
-    // console.log("getNodeIndices() nodes:", indices.map(index => this.nodes[index]));
-    return nodes;
-  }
-
   focusNodes(node?: Node, backDepth?: number, forwardDepth?: number) {
     let nodes: Node[] = [];
-    let indices: number[] = [];
     backDepth = backDepth ? backDepth : 0;
     forwardDepth = forwardDepth ? forwardDepth : (backDepth ? backDepth : 0);
 
     if (node) {
-      nodes = this.getRelatedNodes(node, backDepth, forwardDepth);
+      nodes = relatedNodes(this.links, node, backDepth, forwardDepth);
       this.updateVisibility(nodes);
     } else {
       nodes = this.nodes;
       this.updateVisibility();
     }
 
-    const xCoords = nodes.map((node) => node.x! * xStretch);
-    const yCoords = nodes.map((node) => node.y!);
+    const xCoords = nodes.map((node) => node.x ? node.x * xStretch : 0);
+    const yCoords = nodes.map((node) => node.y ?? 0);
     let minX = Math.min(...xCoords);
     let maxX = Math.max(...xCoords);
     let minY = Math.min(...yCoords);
@@ -908,7 +786,7 @@ export class MindMapView extends ItemView {
     const transform = d3.zoomIdentity
         .scale(Math.min(Math.max(scaleF, SCALE_EXTENT[0]), SCALE_EXTENT[1]))
         .translate(-frameCentreX, -frameCentreY);
-    // console.log("focusNodes")
+
     this.svg.transition().duration(500).call(
       this.zoom.transform,
       transform, 
@@ -1033,7 +911,7 @@ export class MindMapView extends ItemView {
     if (this.viewMode == ViewMode.Study) {
       const hiddenNodes = new Array(this.nodes.length).fill(false);
       this.links.forEach(link => {
-        if (!link.reviewed) hiddenNodes[(link.target as Node).index] = true;
+        if (!link.reviewed) hiddenNodes[(link.target as Node).index!] = true;
       });
       this.labels.forEach((label, i) => {
         const node = this.nodes[i];
@@ -1076,9 +954,9 @@ export class MindMapView extends ItemView {
 
   // sets interactable nodes and links
   setInteractable(parent: Node) {
-    const nodes = this.getRelatedNodes(parent, 0, 1); // select immediate children
+    const nodes = relatedNodes(this.links, parent, 0, 1); // select immediate children
     nodes.shift(); // only children
-    const links = this.links.filter(link => link.card) // has card
+    const links = this.links.filter(link => link.note.card) // has card
                             .filter(link => link.parent == parent) // card is from the parent
                             .filter(link => !link.reviewed); // not reviewed yet
     // console.log("setInteractable(): links:", links.map(link => link));
@@ -1089,15 +967,15 @@ export class MindMapView extends ItemView {
   updateDue() {
     this.now = new Date();
     this.links.forEach((link, i) => {
-      if (!link.card) return;
-      this.links[i].reviewed = link.card.due > this.now;
+      if (!link.note.card) return;
+      this.links[i].reviewed = link.note.card.due > this.now;
     });
     this.updateGraphics();
   }
 
   goToNextNode() {
     this.updateDue();
-    const linksDue = this.links.filter(link => link.card && !link.reviewed); // links with unreviewed cards
+    const linksDue = this.links.filter(link => link.note.card && !link.reviewed); // links with unreviewed cards
     const nodes = linksDue.map(link => link.target as Node);
 
     if (nodes.length == 0) {
@@ -1120,6 +998,38 @@ export class MindMapView extends ItemView {
   viewImage(url: string) {
 
   }
+}
+
+function relatedNodes(links: Link[], node: Node, backDepth: number, forwardDepth: number): Node[] {
+  let relatedNodes: Node[] = []; // final list of nodes
+  let parents: Node[] = [node]; // parent nodes, parents of parents, to back depth
+  let children: Node[] = [node]; // child nodes, children of children, to forward depth
+
+  let startIndex = 0; // start of index list to branch from
+  let newIndex = 0;
+  for (let d = 0; d < backDepth; d++) {
+    newIndex = parents.length; 
+    parents.slice(startIndex).forEach(parent => {
+      parents.push(...parent.linksTo.map(link => link.parent as Node));
+    });
+    startIndex = newIndex; // start from the new nodes next iteration
+  }
+  startIndex = 0;
+  for (let d = 0; d < forwardDepth; d++) {
+    newIndex = children.length;
+    children.slice(startIndex).forEach((child) => {
+      const linksFromNode = links.filter(link => link.source == child || link.parent == child);
+      children.push(...linksFromNode.map(link => link.target as Node));
+    });
+    startIndex = newIndex; // start from the new nodes next iteration
+  }
+  parents.forEach(node => {
+    if (!relatedNodes.contains(node)) relatedNodes.push(node);
+  });
+  children.forEach(node => {
+    if (!relatedNodes.contains(node)) relatedNodes.push(node);
+  });
+  return relatedNodes;
 }
 
 function nodeRadius (node: Node) { 
@@ -1156,7 +1066,7 @@ function linkStroke(mode: ViewMode, link: Link): string {
 
 function linkStrokeDasharray(mode: ViewMode, link: Link): string {
   if (mode == ViewMode.Study) {
-    if (link.card) {
+    if (link.note.card) {
       if (!link.reviewed) return "8 4";
     }
   }

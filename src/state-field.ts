@@ -4,8 +4,9 @@ import { endMapTagRegex, mapTagRegex, parseMapTag } from "./helpers";
 import { MapMenuSpacerWidget, MapMenuWidget, MapTitleWidget } from "./widgets";
 import { App } from "obsidian";
 
-export function createAnastomosisStateField(
+export function createMindMapDecorationStateField(
   app: App, 
+  mindMapRanges: StateField<number[][]>, 
   changeMapSettingsCallback: (line: number, match: RegExpExecArray) => void,
   updateNotesCallback: (start: number, end: number) => void,
   viewMindMapCallback: (start: number, end: number) => void
@@ -16,18 +17,18 @@ export function createAnastomosisStateField(
       const headerLine = doc.line(range[0] + 1);
       const headerMatch = mapTagRegex.exec(headerLine.text);
       if (!headerMatch) {
-        console.log("buildDecorations() mind map syntax error.");
+        // console.log("createMindMapDecorationStateField() buildDecorations() valid header not found.");
         return;
       }
       const mindMap = parseMapTag(headerMatch[1]);
       if (!mindMap) {
-        console.log("buildDecorations() mind map syntax error.");
+        // console.log("createMindMapDecorationStateField() buildDecorations() mind map header tag syntax error.");
         return;
       }
       const footerLine = doc.line(range[1] + 1);
       const footerMatch = endMapTagRegex.exec(footerLine.text);
       if (!footerMatch) {
-        console.log("buildDecorations() mind map syntax error.");
+        // console.log("createMindMapDecorationStateField() buildDecorations() valid footer not found.");
         return;
       }
       const start = range[0];
@@ -101,44 +102,36 @@ export function createAnastomosisStateField(
 }
 
 const getRanges = (doc: Text): number[][] => {
-  const ranges: number[][] = [];
+  let ranges: (number)[][] = [];
   let l = 0;
-  let inside = false;
   while (l < doc.lines) {
     const line = doc.line(l + 1).text;
     const startMatch = mapTagRegex.exec(line);
     if (startMatch) {
-      if (!inside) {
-        ranges.push([l, 0]);
-        inside = true;
-      } else {
-        return [];
-      }
+      ranges.push([l]);
     }
     const endMatch = endMapTagRegex.exec(line);
-    if (endMatch && inside) {
-      if (inside) {
-        ranges[ranges.length - 1][1] = l;
-        inside = false;
-      } else {
-        return [];
-      }
+    if (endMatch) {
+      ranges[ranges.length - 1][1] = l;
     }
     l++;
   }
-
+  ranges = ranges.filter(range => range[0] !== undefined && range[1] !== undefined);
+  // console.log(ranges);
   return ranges;
 }
 
-export const mindMapRanges = StateField.define<number[][]>({
-  create(state) {
-    return getRanges(state.doc);
-  }, 
-  update(prevRanges: number[][], transaction: Transaction) {
-    if (!transaction.docChanged) {
-      return prevRanges;
-    }
-    const newRanges = getRanges(transaction.newDoc);
-    return newRanges;
-  },
-});
+export const createMindMapRangesStateField = () => { 
+  return StateField.define<number[][]>({
+    create(state) {
+      return getRanges(state.doc);
+    }, 
+    update(prevRanges: number[][], transaction: Transaction) {
+      if (!transaction.docChanged) {
+        return prevRanges;
+      }
+      const newRanges = getRanges(transaction.newDoc);
+      return newRanges;
+    },
+  });
+};
