@@ -1,6 +1,7 @@
 import { generatorParameters, createEmptyCard, FSRSParameters, Card, State } from "ts-fsrs";
 import { Note, MindMap } from "./types";
 import { interpolateRainbow, style } from "d3";
+import { setIcon } from "obsidian";
 
 // any list delimiter with a non-whitespace character
 export const listItemPattern = "(\\t*)(\\d+\\. |- )(.+(?:\\S))";
@@ -372,33 +373,36 @@ export function formatContent(document: Document, text: string, viewImageCallbac
 			// recursively populate content
 			fragment.fragments.forEach(f => populate(f, fragment.hidden)); 
 		} else { // terminal fragment; add the formatted text
+			// revealed content
 			let contentFragment = document.createElement('span');
+			let hiddenFragment = document.createElement('span');
 			if (fragment.image) {
-				contentFragment.textContent = "[image]";
+				const imageButton = createEl('button');
+				// imageButton.textContent = "[image]";
+				setIcon(imageButton, 'image');
+				imageButton.onclick = () => viewImageCallback(fragment.text);
+				contentFragment.append(imageButton.cloneNode(true));
 				contentFragment.addClass("fragment-image");
-				contentFragment.onclick = () => viewImageCallback(fragment.text);
+				if (!parentHidden) {
+					if (fragment.hidden) {
+						hiddenFragment.append(imageButton.cloneNode(true));
+						hiddenFragment.addClass('fragment-image')
+						hiddenFragment.addClass('fragment-image-disabled')
+					} else {
+						hiddenFragment.append(imageButton.cloneNode(true));
+						hiddenFragment.addClass('fragment-image')
+					}
+				}
 			} else {
 				contentFragment.textContent = fragment.text;
+				if (!parentHidden) {
+					hiddenFragment.textContent = fragment.hidden ? hiddenText : fragment.text;
+					hiddenFragment.addClass(fragment.hidden ? 'fragment-hidden' : 'fragment-normal');
+				}
 			}
 			contentFragment.addClass(fragment.hidden ? 'fragment-revealed' : 'fragment-normal');
 			revealedLabel.appendChild(contentFragment);
-
-			let hiddenFragment = document.createElement('span');
-			if (!parentHidden) { // only add a blank if the parent is not hidden
-				if (fragment.hidden) {
-					hiddenFragment.textContent = hiddenText;
-					hiddenFragment.addClass('fragment-hidden');
-					hiddenLabel.appendChild(hiddenFragment);
-				} else {
-					hiddenFragment.textContent = fragment.text;
-					hiddenFragment.addClass('fragment-normal');
-					hiddenLabel.appendChild(hiddenFragment);
-				}
-			} else {
-				// console.log("populate()", text, "parent hidden; no element added.");
-			}
-			// console.log("populate()", text, content, hidden);
-			// don't add anything if the parent is already hidden
+			hiddenLabel.appendChild(hiddenFragment);
 		}
 	}
 	fragments.forEach(fragment => populate(fragment, false));

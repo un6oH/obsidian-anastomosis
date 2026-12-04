@@ -8,9 +8,9 @@ import AnastomosisPlugin from './main';
 export const VIEW_TYPE_MIND_MAP = 'mind-map-view';
 const MIN_ALPHA = 0.005;
 const INITIAL_ALPHA = 0.5;
-const INITIAL_ALPHADECAY = 0.05;
+const INITIAL_ALPHADECAY = 0.01;
 const DRAG_ALPHA = INITIAL_ALPHA;
-const DRAG_ALPHADECAY = 0.02;
+const DRAG_ALPHADECAY = 0.;
 const SCALE_EXTENT: [number, number] = [0.25, 4.0];
 const xStretch = 1.5;
 
@@ -121,14 +121,15 @@ export class MindMapView extends ItemView {
   ratingInterface: HTMLElement = {} as HTMLElement;
   ratingInterfaceOffset = 0; // amount to lower interface to show the content
   ratingButtons: Element[] = [];
-  labels: HTMLElement[] = [];
+  // labels: HTMLElement[] = [];
+  labels: d3.Selection<HTMLDivElement, Node, HTMLElement, unknown> = {} as d3.Selection<HTMLDivElement, Node, HTMLElement, unknown>;
   labelContainer: HTMLElement = {} as HTMLElement;
   labelAnchors: HTMLElement[] = [];
 
   // styling
-  width = 480;
-  height = 360;
-  minFontSize = 14;
+  width = 800;
+  height = 600;
+  minFontSize = 12;
   maxFontScale = 1.5;
   transform: Transform = {
     x: 0,
@@ -193,7 +194,7 @@ export class MindMapView extends ItemView {
     this.simulationButton = createButton("Run simulation", this.simulationButtonHandler)
     this.nextNodeButton = createButton("Go to next node", () => {
       this.changeViewMode(ViewMode.Study);
-      this.goToNextNode();
+      this.study();
     });
     this.toggleLabelButton = createButton("Hide labels", this.toggleLabelButtonHandler);
     
@@ -257,18 +258,21 @@ export class MindMapView extends ItemView {
     this.simulationButton.remove();
     this.nextNodeButton.removeEventListener('click', this.nextNodeButtonHandler);
     this.nextNodeButton.remove();
-    if (this.simulation.nodes.length !== 0) {
+    if (this.simulation.nodes().length !== 0) {
       this.simulation.stop();
     }
   }
 
   onResize() {
-    this.width = this.graphContainer.clientWidth;
-    this.height = this.graphContainer.clientHeight;
-    if (this.simulation.nodes.length !== 0) {
-      this.svg.attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height]);
-      this.zoom = this.zoom.extent([[-this.width / 2, -this.height / 2], [this.width / 2, this.height / 2]]);
-      this.focusNodes();
+    if (this.app.workspace.getActiveViewOfType(MindMapView)) {
+      console.log("MindMapView.onResize()");
+      this.width = this.graphContainer.clientWidth;
+      this.height = this.graphContainer.clientHeight;
+      if (this.simulation.nodes.length !== 0) {
+        this.svg.attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height]);
+        this.zoom = this.zoom.extent([[-this.width / 2, -this.height / 2], [this.width / 2, this.height / 2]]);
+        this.focusNodes();
+      }
     }
   }
 
@@ -308,7 +312,7 @@ export class MindMapView extends ItemView {
   }
 
   async loadMindMap(plugin: AnastomosisPlugin, mindMap: MindMap, file: TFile, noteList: NoteList) {
-    console.log("loadMindMap(): noteList", noteList);
+    // console.log("loadMindMap(): noteList", noteList);
     const studyMindMap = {
       title: mindMap.title, 
       id: file.path + ":" + mindMap.title,
@@ -329,20 +333,21 @@ export class MindMapView extends ItemView {
     const presetLayout = layoutNodes.length > 0;
 
     // add central node (title)
-    let centreNode = {} as Node;
     let content = document.createElement('span');
     content.textContent = mindMap.title;
     content.addClass('mind-map-label-title');
-    centreNode = {
+    const centreNode = {
       id: studyMindMap.id,
       content, 
       hidden: content, 
-      collideRadius: Math.sqrt(mindMap.title.length) * fontSize(this.minFontSize, this.maxFontScale, 0), 
+      collideRadius: collideRadius(content, content), 
       level: 0,
       listNumber: 0, 
       linksTo: [], 
       linksFrom: [], 
-      mindMap: studyMindMap, 
+      mindMap: studyMindMap,
+      // fx: 0,
+      // fy: 0, 
     }
     this.nodes.push(centreNode);
 
@@ -378,7 +383,7 @@ export class MindMapView extends ItemView {
       }
     });
     // verify
-    console.log("loadMindMap() ordered lists:", orderedLists)
+    // console.log("loadMindMap() ordered lists:", orderedLists)
     for (let list of orderedLists) {
       if (list.nodeIds.some(id => id === undefined)) {
         console.log("loadMindMap() Error: list entry missing.", list);
@@ -425,7 +430,7 @@ export class MindMapView extends ItemView {
           id, 
           content, 
           hidden,
-          collideRadius: collideRadius(note.content), 
+          collideRadius: collideRadius(content, hidden), 
           level, 
           listNumber, 
           linksTo: [], 
@@ -475,8 +480,8 @@ export class MindMapView extends ItemView {
       }
     });
 
-    console.log("loadMindMap() nodes:", this.nodes);
-    console.log("loadMindMap() links:", this.links);
+    // console.log("loadMindMap() nodes:", this.nodes);
+    // console.log("loadMindMap() links:", this.links);
 
     this.createGraph();
   }
@@ -488,26 +493,19 @@ export class MindMapView extends ItemView {
     this.graphContainer.appendChild(this.ratingInterfaceAnchor);
 
     this.simulation = d3.forceSimulation<Node>(this.nodes)
-      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id))
-      .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize * 0.75).strength(0.05))
+      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(1))
+      .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize).strength(0.25))
       .force('center', d3.forceCenter())
-      // .force('x', d3.forceX().strength(0.005))
-      // .force('y', d3.forceY().strength(0.005))
-      .force('charge', d3.forceManyBody().strength(-30).distanceMin(120))
-      .alpha(INITIAL_ALPHA)
+      .force('charge', d3.forceManyBody().strength(d => -200 / ((d as Node).linksFrom.length + 1)))
+      // .alpha(INITIAL_ALPHA)
       .alphaDecay(INITIAL_ALPHADECAY)
       .alphaMin(MIN_ALPHA)
       .on('tick', () => this.updateGraph());
 
-    // console.log("createGraph() links", this.links);
-
-    this.width = this.sized ? this.graphContainer.clientWidth : 800;
-    this.height = this.sized ? this.graphContainer.clientHeight : 600;
     this.svg = d3.select(this.graphContainer)
       .append("svg")
       .attr("width", "100%")
       .attr("height", "100%")
-      // .attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height])
       .attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height])
       .on('click', () => this.handleBackgroundClick());
     
@@ -516,31 +514,40 @@ export class MindMapView extends ItemView {
       .data(this.links)
       .join('line')
         .attr('id', d => d.index!)
-        // .attr('stroke', d => d.card ? cardStateColours[d.card.state] : (d.level == -1 ? "gray" : colour(d.level)))
-        // .attr('stroke', d => d.level == -1 ? "gray" : colour(d.level))
         .attr('stroke', d => linkStroke(this.viewMode, d))
-        // .attr('stroke-dasharray', d => d.card ? STROKE_DASHARRAYS[d.card.state] : "")
         .attr('stroke-dasharray', d => linkStrokeDasharray(this.viewMode, d))
         .attr('stroke-width', 3);
 
-    this.node = this.svg.append('g')
-      .selectAll<SVGCircleElement, Node>('circle')
+    /* Labels */
+    this.labelContainer.empty();
+    this.labelAnchors = [];
+    for (const node of this.nodes) {
+      const anchor = document.createElement('div');
+      anchor.addClass("mind-map-label-anchor");
+
+      const label = document.createElement('span');
+      label.addClass("mind-map-label");
+      label.append(node.content);
+      
+      anchor.style.fontSize = fontSize(this.minFontSize, this.minFontSize * this.maxFontScale, node.level);
+      anchor.style.width = `${node.collideRadius}em`;
+      anchor.appendChild(label);
+      this.labelAnchors.push(anchor);
+      this.labelContainer.appendChild(anchor);
+    }
+    this.labels = d3.select(this.labelContainer)
+      .selectAll<HTMLDivElement, Node>('.mind-map-label')
       .data(this.nodes)
-      .join('circle')
-        .attr('id', d => d.id)
-        .attr('nodeIndex', d => d.index!)
-        .attr('fill', d => nodeFill(this.viewMode, d, this.links))
-        .attr('r', d => nodeRadius(d))
-        .attr("stroke", "white")
-        .attr("stroke-width", 0)
+      .attr('id', node => node.id)
       .on('click', (event: any, node: Node) => {
+        console.log("label clicked");
         event.stopPropagation();
         this.handleNodeClick(event, node);
       })
-      .call(d3.drag<SVGCircleElement, Node>()
+      .call(d3.drag<HTMLDivElement, Node>()
         .on('start', (event, d) => {
             if (this.viewMode != ViewMode.Arrange) return;
-            if (d.level == 0) return;
+            // if (d.level == 0) return;
             if (!event.active) this.simulation.alpha(DRAG_ALPHA).alphaDecay(0).restart();
             d.fx = d.x ? d.x : null;
             d.fy = d.y ? d.y : null;
@@ -554,30 +561,15 @@ export class MindMapView extends ItemView {
         })
         .on('end', (event, d) => {
             if (!event.active) this.simulation.alphaTarget(0).alphaDecay(DRAG_ALPHADECAY);
-            d.fx = d.level == 0 ? 0 : null;
-            d.fy = d.level == 0 ? 0 : null;
+            d.fx = null;
+            d.fy = null;
+            // d.fx = d.level == 0 ? 0 : null;
+            // d.fy = d.level == 0 ? 0 : null;
         })
       );
+    console.log(this.labels);
 
-    this.labelContainer.empty();
-    this.labels = [];
-    this.labelAnchors = [];
-    for (const node of this.nodes) {
-      const anchor = document.createElement('div');
-      anchor.addClass("mind-map-label-anchor");
-      const label = document.createElement('span');
-      label.addClass("mind-map-label");
-      label.append(node.content);
-      // label.textContent = node.content;
-      anchor.style.fontSize = fontSize(this.minFontSize, this.minFontSize * this.maxFontScale, node.level);
-      // anchor.style.width = `${Math.sqrt(node.content.textContent.length) * 1.33}em`;
-      anchor.style.width = `${Math.sqrt(node.content.textContent.length) * xStretch}em`;
-      anchor.appendChild(label);
-      this.labels.push(label);
-      this.labelAnchors.push(anchor);
-      this.labelContainer.appendChild(anchor);
-    }
-
+    /* Zoom behaviour */
     this.zoom = d3.zoom<SVGSVGElement, unknown>()
       .extent([[-this.width / 2, -this.height / 2], [this.width / 2, this.height / 2]])
       .scaleExtent(SCALE_EXTENT)
@@ -587,6 +579,29 @@ export class MindMapView extends ItemView {
     if (!this.sized) {
       this.onResize();
     }
+  }
+
+  updateGraph() {
+    console.log("updateGraph()");
+    if (this.simulationRunning) {
+      this.simulation.alphaTarget(INITIAL_ALPHA);
+    }
+    
+    this.link
+      .attr('x1', d => (d.source as Node).x! * xStretch)
+      .attr('y1', d => (d.source as Node).y!)
+      .attr('x2', d => (d.target as Node).x! * xStretch)
+      .attr('y2', d => (d.target as Node).y!);
+
+    this.simulation.nodes().forEach((node, i) => {
+      const k = this.transform.k;
+      const tx = node.x! * xStretch * k;
+      const ty = node.y! * k;
+      this.labelAnchors[i].style.left = tx.toString() + "px";
+      this.labelAnchors[i].style.top = ty + "px";
+    });
+    
+    if (this.simulation.alpha() < MIN_ALPHA) this.saveLayout();
   }
 
   handleBackgroundClick() {
@@ -633,17 +648,14 @@ export class MindMapView extends ItemView {
     this.interactableNodes.remove(node);
     this.interactableLinks.remove(link);
 
-    const nodeSvg = this.node.filter((_, i) => i == node.index);
-    nodeSvg.attr('stroke-width', 0);
-    // this.labels[node.index].show();
-    this.labels[node.index!].replaceChildren(node.content);
+    this.labelAnchors[node.index!].replaceChildren(node.content);
     this.showRatingInterface(event, node);
   }
 
   showRatingInterface(event: any, node: Node) {
     const x = node.x! * xStretch;
     const y = node.y!;
-    this.ratingInterfaceOffset = this.labels[node.index!].clientHeight / 2 + 10;
+    this.ratingInterfaceOffset = this.labelAnchors[node.index!].clientHeight / 2 + 10;
     console.log("showRatingInterface() offset:", this.ratingInterfaceOffset);
     this.ratingInterface.show();
     this.ratingInterfaceAnchor.style.left = (this.width / 2 + (x * this.transform.k) + this.transform.x).toString() + "px";
@@ -673,36 +685,7 @@ export class MindMapView extends ItemView {
       "new card:", this.selectedLink!.note.card
     );
     this.deselect();
-    if (this.interactableNodes.length == 0) this.goToNextNode();
-  }
-
-  updateGraph() {
-    console.log("updateGraph()");
-    if (this.simulationRunning) {
-      this.simulation.alphaTarget(INITIAL_ALPHA);
-    }
-    // Update positions on each tick
-    // this.simulation.nodes(this.nodes);
-    // (this.simulation.force('link') as d3.ForceLink<Node, Link>).links(this.links);
-
-    this.link
-      .attr('x1', d => (d.source as Node).x! * xStretch)
-      .attr('y1', d => (d.source as Node).y!)
-      .attr('x2', d => (d.target as Node).x! * xStretch)
-      .attr('y2', d => (d.target as Node).y!);
-
-    this.node
-      .attr('cx', d => d.x! * xStretch)
-      .attr('cy', d => d.y!)
-      .each((d, i) => {
-        const k = this.transform.k;
-        const tx = d.x! * xStretch * k;
-        const ty = d.y! * k;
-        this.labelAnchors[i].style.left = tx.toString() + "px";
-        this.labelAnchors[i].style.top = ty + "px";
-      });
-    
-    if (this.simulation.alpha() < MIN_ALPHA) this.saveLayout();
+    if (this.interactableNodes.length == 0) this.study();
   }
 
   async saveLayout() {
@@ -730,25 +713,20 @@ export class MindMapView extends ItemView {
     }
 
     const transform = event.transform.toString();
+    this.link.attr("transform", transform);
+
     const x = event.transform.x;
     const y = event.transform.y;
     const k = event.transform.k;
-
-    this.node
-      .attr("transform", transform)
-      .attr("stroke-width", (d, i) => /* this.interactableNodes.contains(i) ? 1 : */ 0)
-      .each((d, i) => {
-        const tx = d.x! * xStretch * k;
-        const ty = d.y! * k;
-        this.labelAnchors[i].style.left = tx.toString() + "px";
-        this.labelAnchors[i].style.top = ty + "px";
-        // this.labelAnchors[i].style.fontSize = fontSize(this.minFontSize * k, this.minFontSize * this.maxFontScale * k, d.level);
-      });
+    this.labels.each((d, i) => {
+      const tx = d.x! * xStretch * k;
+      const ty = d.y! * k;
+      this.labelAnchors[i].style.left = tx.toString() + "px";
+      this.labelAnchors[i].style.top = ty + "px";
+      // this.labelBoxes[i].style.fontSize = fontSize(this.minFontSize * k, this.minFontSize * this.maxFontScale * k, d.level);
+      this.labelAnchors[i].style.fontSize = (this.minFontSize * k).toString() + "px";
+    });
       
-    this.link
-      .attr("transform", transform);
-      // .attr("stroke-width", 2 / k);
-
     if (this.selectedNode) {
       const nodePosition = [this.selectedNode.x!, this.selectedNode.y!];
       this.ratingInterfaceAnchor.style.left = (this.width / 2 + (nodePosition[0] * xStretch * k + x)).toString() + "px";
@@ -797,36 +775,36 @@ export class MindMapView extends ItemView {
     this.showLabels = !this.showLabels;
     this.toggleLabelButton.textContent = `${this.showLabels ? "Hide" : "Show"} labels`;
     if (this.showLabels) {
-      this.labels.forEach(label => label.show());
+      this.labelAnchors.forEach(anchor => anchor.show());
     } else {
-      this.labels.forEach(label => label.hide());
+      this.labelAnchors.forEach(anchor => anchor.hide());
     }
   }
 
   updateVisibility(nodes?: Node[]) {
     if (!nodes) {
-      this.node.attr('opacity', "100%");
+      // this.node.attr('opacity', "100%");
       this.link.attr('opacity', "100%");
-      this.labels.forEach(label => {
-        label.style.opacity = "100%";
-        label.show()
+      this.labelAnchors.forEach(anchor => {
+        anchor.style.opacity = "100%";
+        anchor.show()
       });
       return;
     }
 
     if (this.viewMode == ViewMode.Navigate) {
-      this.node.attr('opacity', d => nodes.contains(d) ? "100%" : "25%");
+      // this.node.attr('opacity', d => nodes.contains(d) ? "100%" : "25%");
       this.link.attr('opacity', d => {
         const containsTarget = nodes.contains(d.target as Node);
         const containsSource = nodes.contains(d.source as Node);
         return containsTarget && containsSource ? "100%" : "25%";
       });
-      this.labels.forEach((label, i) => {
-        label.style.opacity = nodes.some(node => node.index == i) ? "100%" : "25%";
-        if (this.showLabels) label.show();
+      this.labelAnchors.forEach((anchor, i) => {
+        anchor.style.opacity = nodes.some(node => node.index == i) ? "100%" : "25%";
+        if (this.showLabels) anchor.show();
       });
     } else if (this.viewMode == ViewMode.Study) {
-      this.node.attr('opacity', d => {
+      /* this.node.attr('opacity', d => {
         if (nodes.contains(d)) {
           if (this.interactableNodes.contains(d) || nodes[0] == d) {
             return "100%";
@@ -836,7 +814,7 @@ export class MindMapView extends ItemView {
         } else {
           return "25%";
         }
-      });
+      }); */
       this.link.attr('opacity', d => {
         const containsTarget = nodes.contains(d.target as Node);
         const containsSource = nodes.contains(d.source as Node);
@@ -850,26 +828,25 @@ export class MindMapView extends ItemView {
           return "25%";
         }
       });
-      this.labels.forEach((label, i) => {
+      this.labelAnchors.forEach((anchor, i) => {
         let opacity = "";
         if (nodes.some(node => node.index == i)) {
-          if (this.showLabels) label.show();
+          if (this.showLabels) anchor.show();
           if (nodes.some(node => node.index == i) || nodes[0] == this.nodes[i]) { // node can be clicked or is the parent
             opacity = "100%";
           } else { // node can not be clicked
             opacity = "75%";
           }
         } else {
-          label.hide();
+          anchor.hide();
         }
-        label.style.opacity = opacity;
+        anchor.style.opacity = opacity;
       });
     }
   }
 
   changeViewMode(mode?: ViewMode) {
-    let buttonText = "";
-    this.stopSimulation();
+    this.toggleSimulation(false);
     if (mode) {
       this.viewMode = mode;
     } else {
@@ -880,7 +857,7 @@ export class MindMapView extends ItemView {
           break;
         case ViewMode.Navigate: 
           this.viewMode = ViewMode.Study; 
-          this.goToNextNode();
+          this.study();
           break;
         case ViewMode.Study:
           this.viewMode = ViewMode.Arrange; 
@@ -905,7 +882,7 @@ export class MindMapView extends ItemView {
   }
 
   updateGraphics() {
-    this.node.attr('stroke-width', 0);
+    // this.node.attr('stroke-width', 0);
     this.link.attr('stroke', d => linkStroke(this.viewMode, d));
     this.link.attr('stroke-dasharray', d => linkStrokeDasharray(this.viewMode, d));
     if (this.viewMode == ViewMode.Study) {
@@ -913,18 +890,18 @@ export class MindMapView extends ItemView {
       this.links.forEach(link => {
         if (!link.reviewed) hiddenNodes[(link.target as Node).index!] = true;
       });
-      this.labels.forEach((label, i) => {
+      this.labelAnchors.forEach((anchor, i) => {
         const node = this.nodes[i];
         const text = hiddenNodes[i] ? node.hidden : node.content;
-        label.replaceChildren(text);
+        anchor.replaceChildren(text);
       });
     } else {
-      this.labels.forEach((label, i) => label.replaceChildren(this.nodes[i].content));
+      this.labelAnchors.forEach((anchor, i) => anchor.replaceChildren(this.nodes[i].content));
     }
   }
 
-  toggleSimulation() {
-    this.simulationRunning = !this.simulationRunning;
+  toggleSimulation(on?: boolean) {
+    this.simulationRunning = on ?? !this.simulationRunning;
     if (this.simulationRunning) {
       this.simulationButton.textContent = "Stop simulation";
       this.simulation.alpha(INITIAL_ALPHA).restart();
@@ -932,11 +909,6 @@ export class MindMapView extends ItemView {
       this.simulationButton.textContent = "Run simulation";
       this.simulation.alphaTarget(0).alphaDecay(INITIAL_ALPHADECAY);
     }
-  }
-
-  stopSimulation() {
-    this.simulationButton.textContent = "Run simulation";
-    this.simulation.alphaTarget(0).alphaDecay(INITIAL_ALPHADECAY);
   }
 
   changeSearchType() {
@@ -954,12 +926,7 @@ export class MindMapView extends ItemView {
 
   // sets interactable nodes and links
   setInteractable(parent: Node) {
-    const nodes = relatedNodes(this.links, parent, 0, 1); // select immediate children
-    nodes.shift(); // only children
-    const links = this.links.filter(link => link.note.card) // has card
-                            .filter(link => link.parent == parent) // card is from the parent
-                            .filter(link => !link.reviewed); // not reviewed yet
-    // console.log("setInteractable(): links:", links.map(link => link));
+    const links = parent.linksFrom.filter(link => link.note.card && !link.reviewed) // has card and is not reviewed
     this.interactableNodes = links.map(link => link.target as Node);
     this.interactableLinks = links;
   }
@@ -973,7 +940,7 @@ export class MindMapView extends ItemView {
     this.updateGraphics();
   }
 
-  goToNextNode() {
+  study() {
     this.updateDue();
     const linksDue = this.links.filter(link => link.note.card && !link.reviewed); // links with unreviewed cards
     const nodes = linksDue.map(link => link.target as Node);
@@ -1074,12 +1041,15 @@ function linkStrokeDasharray(mode: ViewMode, link: Link): string {
 }
 
 function fontSize(min: number, max: number, level: number, unit?: string): any {
-  const d = max - min;
-  const size = (Math.round((d / (level + 1) + min) * 2) * 0.5);
-  return unit ? size.toString() + unit : size;
+  // const d = max - min;
+  // const size = (Math.round((d / (level + 1) + min) * 2) * 0.5);
+  // return unit ? size.toString() + unit : size;
+  return min;
 }
 
-function collideRadius(text: string): number {
-  // console.log("collideRadius()", text, Math.sqrt(text.length)); 
-  return Math.sqrt(text.length);
+function collideRadius(content: Element, hidden: Element): number {
+  let numImages = content.getElementsByClassName('fragment-image').length;
+  let contentRadius = Math.sqrt(content.textContent.length + numImages * 8);
+  let hiddenRadius = Math.sqrt(hidden.textContent.length + numImages * 8);
+  return Math.max(contentRadius, hiddenRadius);
 }
