@@ -121,8 +121,6 @@ If your plugin does not need CSS, delete this file.
 .mind-map-view-graph-container {
   width: 100%;
   height: 100%;
-  /* width: calc(100% - 2 * var(--size-4-3));
-  height: calc(100% - var(--size-4-3) - max(var(--safe-area-inset-bottom), var(--size-4-8)) - var(--header-height)); */
   position: absolute;
   left: 0;
   top: 0;
@@ -130,24 +128,22 @@ If your plugin does not need CSS, delete this file.
 }
 
 .mind-map-rating-interface-anchor {
-  position: relative;
+  position: absolute;
+  width: max-content;
 }
 
 .mind-map-rating-interface {
-  position: absolute;
-  left: 0;
-  top: 1el;
+  position: relative;
   transform: translateX(-50%);
 }
 
-.mind-map-rating-interface-button {
-  /* position: relative; */
+.mind-map-rating-interface button {
   margin: 0px 2px;
 }
 
 .mind-map-label-container {
-  position: relative;
-  color: var(--text-normal);
+  position: absolute;
+  --label-padding: 0.5em;
 }
 
 .mind-map-label-anchor {
@@ -155,16 +151,21 @@ If your plugin does not need CSS, delete this file.
 }
 
 .mind-map-label {
+  color: var(--text-normal);
   position: absolute;
   margin: 0 0;
   transform: translate(-50%, -50%);
   text-align: center;
   text-wrap: wrap;
   line-height: 100%;
-  background-color: var(--background-modifier-border);
-  padding: var(--radius-m);
-  border-radius: var(--radius-m);
+  background-color: color-mix(in srgb, var(--background-modifier-border) 100%, #000000b0 100%);
+  padding: var(--label-padding);
+  border-radius: var(--label-padding);
   border: solid 1px var(--canvas-color);
+}
+
+.mind-map-label:hover {
+  background-color: color-mix(in srgb, var(--background-modifier-border-hover) 100%, #000000b0 100%);
 }
 
 .label-content .fragment-revealed {

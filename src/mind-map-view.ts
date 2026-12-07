@@ -9,8 +9,8 @@ export const VIEW_TYPE_MIND_MAP = 'mind-map-view';
 const MIN_ALPHA = 0.005;
 const INITIAL_ALPHA = 0.5;
 const INITIAL_ALPHADECAY = 0.01;
-const DRAG_ALPHA = INITIAL_ALPHA;
-const DRAG_ALPHADECAY = 0.;
+const DRAG_ALPHA = 0.1;
+const DRAG_ALPHADECAY = 0.01;
 const SCALE_EXTENT: [number, number] = [0.25, 4.0];
 const xStretch = 1.5;
 
@@ -35,12 +35,8 @@ interface Node extends d3.SimulationNodeDatum {
 }
 
 interface Link extends d3.SimulationLinkDatum<Node> {
-  // index: number;
-  // source: string | Node;
-  // target: string | Node;
   level: number; // level in list hierarchy. 0 if root
   parent: string | Node; // reference to parent note
-  // card: Card | undefined;
   reviewed: boolean; // true if no card
   mindMap: StudyMindMap;
   note: Note;
@@ -95,7 +91,7 @@ function createButton(textContent: string, clickHandler: () => void): HTMLButton
 export class MindMapView extends ItemView {
   // mind map
   mindMaps: StudyMindMap[];
-  notes: Note[];
+  noteLists: NoteList[];
   nodes: Node[];
   links: Link[];
   selectedParent: Node | null;
@@ -122,7 +118,7 @@ export class MindMapView extends ItemView {
   ratingInterfaceOffset = 0; // amount to lower interface to show the content
   ratingButtons: Element[] = [];
   // labels: HTMLElement[] = [];
-  labels: d3.Selection<HTMLDivElement, Node, HTMLElement, unknown> = {} as d3.Selection<HTMLDivElement, Node, HTMLElement, unknown>;
+  labels: d3.Selection<HTMLSpanElement, Node, HTMLElement, unknown> = {} as d3.Selection<HTMLSpanElement, Node, HTMLElement, unknown>;
   labelContainer: HTMLElement = {} as HTMLElement;
   labelAnchors: HTMLElement[] = [];
 
@@ -168,7 +164,7 @@ export class MindMapView extends ItemView {
     super(leaf);
 
     this.mindMaps = [];
-    this.notes = [];
+    this.noteLists = [];
     this.nodes = [];
     this.links = [];
     this.selectedParent = null;
@@ -191,7 +187,7 @@ export class MindMapView extends ItemView {
     this.studyButton = createButton("Study", this.studyButtonHandler);
     this.searchTypeButton = createButton("Search type: Depth-first", this.searchTypeButtonHandler);
     this.viewModeButton = createButton(`Mode: ${ViewMode[this.viewMode]}`, this.viewModeButtonHandler);
-    this.simulationButton = createButton("Run simulation", this.simulationButtonHandler)
+    this.simulationButton = createButton("Stop simulation", this.simulationButtonHandler)
     this.nextNodeButton = createButton("Go to next node", () => {
       this.changeViewMode(ViewMode.Study);
       this.study();
@@ -214,20 +210,15 @@ export class MindMapView extends ItemView {
     }
     this.ratingInterface.hide();
     this.ratingInterfaceAnchor.appendChild(this.ratingInterface);
-    // add to graph container in createGraph()
 
     this.labelContainer = document.createElement('div');
-    this.labelContainer.inert = true;
     this.labelContainer.addClass("mind-map-label-container");
-    // add to graph container in createGraph()
 
     const container = this.containerEl.children[1];
     container.addClass('mind-map-view-container');
     container.empty();
     container.appendChild(this.graphContainer);
     
-    // (container as HTMLElement).focus();
-
     const header = this.containerEl.querySelector(".view-header") as HTMLElement | null;
     if (header) {
       const actionsContainer =
@@ -238,13 +229,17 @@ export class MindMapView extends ItemView {
       actionsContainer.appendChild(this.searchTypeButton);
       actionsContainer.appendChild(this.viewModeButton);
       actionsContainer.appendChild(this.simulationButton);
-      actionsContainer.appendChild(this.toggleLabelButton);
+      // actionsContainer.appendChild(this.toggleLabelButton);
     }
 
     container.setAttribute('tabindex', '0');
     (container as HTMLElement).focus();
     this.registerDomEvent(container as HTMLElement, 'keypress', (ev: KeyboardEvent) => this.keyPressHandler(ev));
     this.registerDomEvent(window, 'keypress', (ev: KeyboardEvent) => this.keyPressHandler(ev));
+    
+    this.graphContainer.empty();
+    this.graphContainer.appendChild(this.labelContainer);
+    this.graphContainer.appendChild(this.ratingInterfaceAnchor);
   }
 
   async onClose() {
@@ -318,9 +313,8 @@ export class MindMapView extends ItemView {
       id: file.path + ":" + mindMap.title,
       fsrs: fsrs(mindMap.studySettings), 
     };
-    this.mindMaps.push(studyMindMap);
-    const offset = this.notes.length;
-    this.notes.push(...noteList.notes);
+    const noteListIndex = this.mindMaps.push(studyMindMap) - 1;
+    this.noteLists.push(noteList);
     
 	  const vault = plugin.app.vault;
     let layoutNodes: LayoutNode[] = [];
@@ -383,7 +377,7 @@ export class MindMapView extends ItemView {
       }
     });
     // verify
-    // console.log("loadMindMap() ordered lists:", orderedLists)
+    console.log("loadMindMap() ordered lists:", orderedLists)
     for (let list of orderedLists) {
       if (list.nodeIds.some(id => id === undefined)) {
         console.log("loadMindMap() Error: list entry missing.", list);
@@ -394,7 +388,7 @@ export class MindMapView extends ItemView {
     // populate nodes and links
     const now = new Date();
     noteList.notes.forEach((_, i) => {
-      const note = this.notes[offset + i];
+      const note = this.noteLists[noteListIndex].notes[i];
       const path = paths[i];
       let id;
       
@@ -420,7 +414,7 @@ export class MindMapView extends ItemView {
         if (!list) {
           console.log("loadMindMap() list not found", paths, note, path);
         }
-        parentId = list!.nodeIds[listNumber - 2];
+        sourceId = list!.nodeIds[listNumber - 2];
       }
 
       const level = path.length - 1;
@@ -487,17 +481,12 @@ export class MindMapView extends ItemView {
   }
 
   async createGraph() {
-    this.graphContainer.empty();
-
-    this.graphContainer.appendChild(this.labelContainer);
-    this.graphContainer.appendChild(this.ratingInterfaceAnchor);
-
     this.simulation = d3.forceSimulation<Node>(this.nodes)
       .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(1))
       .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize).strength(0.25))
       .force('center', d3.forceCenter())
       .force('charge', d3.forceManyBody().strength(d => -200 / ((d as Node).linksFrom.length + 1)))
-      // .alpha(INITIAL_ALPHA)
+      .alpha(INITIAL_ALPHA)
       .alphaDecay(INITIAL_ALPHADECAY)
       .alphaMin(MIN_ALPHA)
       .on('tick', () => this.updateGraph());
@@ -536,15 +525,14 @@ export class MindMapView extends ItemView {
       this.labelContainer.appendChild(anchor);
     }
     this.labels = d3.select(this.labelContainer)
-      .selectAll<HTMLDivElement, Node>('.mind-map-label')
+      .selectAll<HTMLSpanElement, Node>('.mind-map-label')
       .data(this.nodes)
       .attr('id', node => node.id)
       .on('click', (event: any, node: Node) => {
-        console.log("label clicked");
         event.stopPropagation();
         this.handleNodeClick(event, node);
       })
-      .call(d3.drag<HTMLDivElement, Node>()
+      .call(d3.drag<HTMLSpanElement, Node>()
         .on('start', (event, d) => {
             if (this.viewMode != ViewMode.Arrange) return;
             // if (d.level == 0) return;
@@ -601,7 +589,10 @@ export class MindMapView extends ItemView {
       this.labelAnchors[i].style.top = ty + "px";
     });
     
-    if (this.simulation.alpha() < MIN_ALPHA) this.saveLayout();
+    if (this.simulation.alpha() < MIN_ALPHA) {
+      this.toggleSimulation(false);
+      this.saveLayout();
+    }
   }
 
   handleBackgroundClick() {
@@ -619,9 +610,7 @@ export class MindMapView extends ItemView {
         break;
       case ViewMode.Study:
         if (!this.selectedNode) {
-          console.log("handleNodeClick() Study");
           if (!this.interactableNodes.contains(node)) {
-            console.log("studyNodeInteract() node not interactable");
             break;
           }
           this.studyNodeInteract(event, node);
@@ -648,15 +637,14 @@ export class MindMapView extends ItemView {
     this.interactableNodes.remove(node);
     this.interactableLinks.remove(link);
 
-    this.labelAnchors[node.index!].replaceChildren(node.content);
+    this.labelAnchors[node.index!].children[0].replaceChildren(node.content);
     this.showRatingInterface(event, node);
   }
 
   showRatingInterface(event: any, node: Node) {
     const x = node.x! * xStretch;
     const y = node.y!;
-    this.ratingInterfaceOffset = this.labelAnchors[node.index!].clientHeight / 2 + 10;
-    console.log("showRatingInterface() offset:", this.ratingInterfaceOffset);
+    this.ratingInterfaceOffset = this.labelAnchors[node.index!].children[0].clientHeight / 2 + this.minFontSize * this.transform.k * 0.5;
     this.ratingInterface.show();
     this.ratingInterfaceAnchor.style.left = (this.width / 2 + (x * this.transform.k) + this.transform.x).toString() + "px";
     this.ratingInterfaceAnchor.style.top = (this.height / 2 + (y * this.transform.k) + this.transform.y + this.ratingInterfaceOffset).toString() + "px";
@@ -713,7 +701,10 @@ export class MindMapView extends ItemView {
     }
 
     const transform = event.transform.toString();
-    this.link.attr("transform", transform);
+
+    // this.link.attr("transform", transform); // updates every link element
+    const g = this.svg.selectChild();
+    g.attr('transform', transform);
 
     const x = event.transform.x;
     const y = event.transform.y;
@@ -723,9 +714,10 @@ export class MindMapView extends ItemView {
       const ty = d.y! * k;
       this.labelAnchors[i].style.left = tx.toString() + "px";
       this.labelAnchors[i].style.top = ty + "px";
-      // this.labelBoxes[i].style.fontSize = fontSize(this.minFontSize * k, this.minFontSize * this.maxFontScale * k, d.level);
-      this.labelAnchors[i].style.fontSize = (this.minFontSize * k).toString() + "px";
+      // this.labelAnchors[i].style.fontSize = (this.minFontSize * k).toString() + "px";
     });
+    this.labelContainer.style.fontSize = `${this.minFontSize * k}px`
+    this.labelContainer.style.setProperty("--label-padding",`${this.minFontSize * 0.5 * k}px`);
       
     if (this.selectedNode) {
       const nodePosition = [this.selectedNode.x!, this.selectedNode.y!];
@@ -783,64 +775,44 @@ export class MindMapView extends ItemView {
 
   updateVisibility(nodes?: Node[]) {
     if (!nodes) {
-      // this.node.attr('opacity', "100%");
       this.link.attr('opacity', "100%");
-      this.labelAnchors.forEach(anchor => {
-        anchor.style.opacity = "100%";
-        anchor.show()
-      });
+      this.labels.style('opacity', "100%");
       return;
     }
 
     if (this.viewMode == ViewMode.Navigate) {
-      // this.node.attr('opacity', d => nodes.contains(d) ? "100%" : "25%");
       this.link.attr('opacity', d => {
         const containsTarget = nodes.contains(d.target as Node);
         const containsSource = nodes.contains(d.source as Node);
         return containsTarget && containsSource ? "100%" : "25%";
       });
-      this.labelAnchors.forEach((anchor, i) => {
-        anchor.style.opacity = nodes.some(node => node.index == i) ? "100%" : "25%";
-        if (this.showLabels) anchor.show();
-      });
+      this.labels.style('opacity', d => nodes.contains(d) ? "100%" : "25%")
     } else if (this.viewMode == ViewMode.Study) {
-      /* this.node.attr('opacity', d => {
-        if (nodes.contains(d)) {
-          if (this.interactableNodes.contains(d) || nodes[0] == d) {
-            return "100%";
-          } else {
-            return "50%";
-          }
-        } else {
-          return "25%";
-        }
-      }); */
       this.link.attr('opacity', d => {
         const containsTarget = nodes.contains(d.target as Node);
         const containsSource = nodes.contains(d.source as Node);
         if (containsTarget && containsSource) {
-          if (this.interactableLinks.contains(d)) {
-            return "100%";
-          } else {
-            return "50%";
-          }
+          // if (this.interactableLinks.contains(d)) {
+          //   return "100%";
+          // } else {
+          //   return "50%";
+          // }
+          return "100%";
         } else {
           return "25%";
         }
       });
-      this.labelAnchors.forEach((anchor, i) => {
-        let opacity = "";
-        if (nodes.some(node => node.index == i)) {
-          if (this.showLabels) anchor.show();
-          if (nodes.some(node => node.index == i) || nodes[0] == this.nodes[i]) { // node can be clicked or is the parent
-            opacity = "100%";
-          } else { // node can not be clicked
-            opacity = "75%";
-          }
+      this.labels.style('opacity', d => {
+        if (nodes.contains(d)) {
+          // if (this.interactableNodes.contains(d)) {
+          //   return "100%";
+          // } else {
+          //   return "50%";
+          // }
+          return "100%";
         } else {
-          anchor.hide();
+          return "25%";
         }
-        anchor.style.opacity = opacity;
       });
     }
   }
@@ -882,7 +854,6 @@ export class MindMapView extends ItemView {
   }
 
   updateGraphics() {
-    // this.node.attr('stroke-width', 0);
     this.link.attr('stroke', d => linkStroke(this.viewMode, d));
     this.link.attr('stroke-dasharray', d => linkStrokeDasharray(this.viewMode, d));
     if (this.viewMode == ViewMode.Study) {
@@ -893,10 +864,10 @@ export class MindMapView extends ItemView {
       this.labelAnchors.forEach((anchor, i) => {
         const node = this.nodes[i];
         const text = hiddenNodes[i] ? node.hidden : node.content;
-        anchor.replaceChildren(text);
+        anchor.children[0].replaceChildren(text);
       });
     } else {
-      this.labelAnchors.forEach((anchor, i) => anchor.replaceChildren(this.nodes[i].content));
+      this.labelAnchors.forEach((anchor, i) => anchor.children[0].replaceChildren(this.nodes[i].content));
     }
   }
 
@@ -904,7 +875,7 @@ export class MindMapView extends ItemView {
     this.simulationRunning = on ?? !this.simulationRunning;
     if (this.simulationRunning) {
       this.simulationButton.textContent = "Stop simulation";
-      this.simulation.alpha(INITIAL_ALPHA).restart();
+      this.simulation.alpha(INITIAL_ALPHA).alphaDecay(INITIAL_ALPHADECAY).restart();
     } else {
       this.simulationButton.textContent = "Run simulation";
       this.simulation.alphaTarget(0).alphaDecay(INITIAL_ALPHADECAY);
@@ -947,7 +918,6 @@ export class MindMapView extends ItemView {
 
     if (nodes.length == 0) {
       new Notice("No notes due", 0);
-      console.log("no notes due");
       this.selectedNode = null;
       this.interactableNodes = [];
       this.interactableLinks = [];
@@ -959,7 +929,6 @@ export class MindMapView extends ItemView {
     this.selectedParent = parent;
     this.setInteractable(parent);
     this.focusNodes(parent, 1, 1);
-    console.log("goToNextNode() parent:", parent);
   }
 
   viewImage(url: string) {
