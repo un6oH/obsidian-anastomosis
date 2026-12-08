@@ -10,7 +10,7 @@ const MIN_ALPHA = 0.005;
 const INITIAL_ALPHA = 0.5;
 const INITIAL_ALPHADECAY = 0.01;
 const DRAG_ALPHA = 0.1;
-const DRAG_ALPHADECAY = 0.01;
+const DRAG_ALPHADECAY = 0.02;
 const SCALE_EXTENT: [number, number] = [0.25, 4.0];
 const xStretch = 1.5;
 
@@ -714,7 +714,6 @@ export class MindMapView extends ItemView {
       const ty = d.y! * k;
       this.labelAnchors[i].style.left = tx.toString() + "px";
       this.labelAnchors[i].style.top = ty + "px";
-      // this.labelAnchors[i].style.fontSize = (this.minFontSize * k).toString() + "px";
     });
     this.labelContainer.style.fontSize = `${this.minFontSize * k}px`
     this.labelContainer.style.setProperty("--label-padding",`${this.minFontSize * 0.5 * k}px`);

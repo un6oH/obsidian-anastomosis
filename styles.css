@@ -1,12 +1,3 @@
-/*
-
-This CSS file will be included with your plugin, and
-available in the app when your plugin is enabled.
-
-If your plugin does not need CSS, delete this file.
-
-*/
-
 .theme-light {
   --card-state-learning: #DC2626;
   --card-state-new: #3B82F6;
@@ -64,11 +55,11 @@ If your plugin does not need CSS, delete this file.
 }
 
 .widget-note {
-  background-color: rgba(255, 255, 255, 0.1);
+  background-color: color-mix(in srgb, var(--canvas-background) 100%, #000000b0 100%);
   padding: 0 0.25em 0 0.25em;
   cursor: var(--cursor-link);
-  opacity: 100%;
   border-radius: 0.5ex;
+  border: solid 1px var(--canvas-color);
 }
 
 .widget-note-label {
@@ -76,19 +67,8 @@ If your plugin does not need CSS, delete this file.
 }
 
 .widget-note:hover {
-  background-color: rgba(255, 255, 255, 0.2);
-  /* padding: 0.5ex 1em; */
-  border: 2px solid white;
-}
-
-.widget-note-keyword {
-  color: cyan;
-  /* padding: 0.25em; */
-}
-
-.widget-note-relation {
-  color: orange;
-  /* padding: 0.25em; */
+  border-width: 2px;
+  background-color: var(--background-modifier-hover);
 }
 
 .widget-note.conflict {
@@ -158,14 +138,14 @@ If your plugin does not need CSS, delete this file.
   text-align: center;
   text-wrap: wrap;
   line-height: 100%;
-  background-color: color-mix(in srgb, var(--background-modifier-border) 100%, #000000b0 100%);
+  background-color: color-mix(in srgb, var(--canvas-background) 100%, #000000b0 100%);
   padding: var(--label-padding);
   border-radius: var(--label-padding);
   border: solid 1px var(--canvas-color);
 }
 
 .mind-map-label:hover {
-  background-color: color-mix(in srgb, var(--background-modifier-border-hover) 100%, #000000b0 100%);
+  border-width: 2px;
 }
 
 .label-content .fragment-revealed {
@@ -178,14 +158,21 @@ If your plugin does not need CSS, delete this file.
   color: lightblue;
   font-weight: bold;
   text-shadow: 0px 0px 10px white;
-  /* outline: 2px solid white;
-  outline-offset: -2px; */
 }
 
 .fragment-image button {
   display: inline;
+  font-size: inherit;
   padding: 0.25em;
+  width: auto;
   height: auto;
+}
+
+.fragment-image svg {
+  display: block;
+  font-size: inherit;
+  height: 1.25cap;
+  width: auto;
 }
 
 .fragment-image-disabled button {
