@@ -1,4 +1,4 @@
-import { ItemView, Notice, parseYaml, TFile, WorkspaceLeaf } from 'obsidian';
+import { ItemView, Notice, parseYaml, stringifyYaml, TFile, Vault, WorkspaceLeaf } from 'obsidian';
 import { MindMap, Note, NoteList } from './types';
 import { colour, formatContent, toNoteID } from './helpers';
 import * as d3 from 'd3';
@@ -8,7 +8,7 @@ import AnastomosisPlugin from './main';
 export const VIEW_TYPE_MIND_MAP = 'mind-map-view';
 const MIN_ALPHA = 0.005;
 const INITIAL_ALPHA = 0.5;
-const INITIAL_ALPHADECAY = 0.01;
+const INITIAL_ALPHADECAY = 0.02;
 const DRAG_ALPHA = 0.1;
 const DRAG_ALPHADECAY = 0.02;
 const SCALE_EXTENT: [number, number] = [0.25, 4.0];
@@ -62,11 +62,6 @@ interface Transform {
   x: number, 
   y: number, 
   k: number, 
-}
-
-interface MindMapLayout {
-  mindMaps: string[]; // mind map ids
-  nodes: LayoutNode[];
 }
 
 interface LayoutNode {
@@ -155,8 +150,8 @@ export class MindMapView extends ItemView {
   toggleLabelButton: Element = {} as Element;
   toggleLabelButtonHandler = () => this.toggleLabels();
 
-  saveProgressCallback = () => {};
-  saveLayoutCallback = (layout: MindMapLayout) => {};
+  // saveProgressCallback = () => {};
+  // saveLayoutCallback = (layout: MindMapLayout) => {};
 
   sized = false;
 
@@ -310,27 +305,28 @@ export class MindMapView extends ItemView {
     // console.log("loadMindMap(): noteList", noteList);
     const studyMindMap = {
       title: mindMap.title, 
-      id: file.path + ":" + mindMap.title,
+      id: file.basename + "-" + mindMap.title,
       fsrs: fsrs(mindMap.studySettings), 
     };
     const noteListIndex = this.mindMaps.push(studyMindMap) - 1;
     this.noteLists.push(noteList);
     
-	  const vault = plugin.app.vault;
+	  const vault = this.app.vault;
     let layoutNodes: LayoutNode[] = [];
-    const layoutFilePath = "anastomosis-layouts\\" + file.path;
+    const layoutFilePath = "anastomosis-layouts/" + this.mindMaps.map(mindMap => mindMap.id).join('+') + ".layout";
     const layoutFile = vault.getFileByPath(layoutFilePath);
     if (layoutFile) {
       const yaml = await vault.cachedRead(layoutFile);
-      layoutNodes = parseYaml(yaml).nodes;
+      layoutNodes = parseYaml(yaml);
     }
+    console.log(layoutNodes);
     const presetLayout = layoutNodes.length > 0;
 
     // add central node (title)
     let content = document.createElement('span');
     content.textContent = mindMap.title;
     content.addClass('mind-map-label-title');
-    const centreNode = {
+    const centreNode: Node = {
       id: studyMindMap.id,
       content, 
       hidden: content, 
@@ -340,8 +336,13 @@ export class MindMapView extends ItemView {
       linksTo: [], 
       linksFrom: [], 
       mindMap: studyMindMap,
-      // fx: 0,
-      // fy: 0, 
+    }
+    if (presetLayout) {
+      const layoutNode = layoutNodes.find(node => node.id == centreNode.id);
+      if (layoutNode) {
+        centreNode.x = layoutNode.x;
+        centreNode.y = layoutNode.y;
+      }
     }
     this.nodes.push(centreNode);
 
@@ -477,16 +478,16 @@ export class MindMapView extends ItemView {
     // console.log("loadMindMap() nodes:", this.nodes);
     // console.log("loadMindMap() links:", this.links);
 
-    this.createGraph();
+    this.createGraph(presetLayout ? MIN_ALPHA : INITIAL_ALPHA);
   }
 
-  async createGraph() {
+  async createGraph(startAlpha: number) {
     this.simulation = d3.forceSimulation<Node>(this.nodes)
       .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(1))
       .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize).strength(0.25))
       .force('center', d3.forceCenter())
-      .force('charge', d3.forceManyBody().strength(d => -200 / ((d as Node).linksFrom.length + 1)))
-      .alpha(INITIAL_ALPHA)
+      .force('charge', d3.forceManyBody().strength(d => -100 / ((d as Node).linksFrom.length + 1)))
+      .alpha(startAlpha)
       .alphaDecay(INITIAL_ALPHADECAY)
       .alphaMin(MIN_ALPHA)
       .on('tick', () => this.updateGraph());
@@ -535,14 +536,12 @@ export class MindMapView extends ItemView {
       .call(d3.drag<HTMLSpanElement, Node>()
         .on('start', (event, d) => {
             if (this.viewMode != ViewMode.Arrange) return;
-            // if (d.level == 0) return;
-            if (!event.active) this.simulation.alpha(DRAG_ALPHA).alphaDecay(0).restart();
+            if (!event.active) this.simulation.alpha(DRAG_ALPHA).alphaTarget(DRAG_ALPHA).restart();
             d.fx = d.x ? d.x : null;
             d.fy = d.y ? d.y : null;
         })
         .on('drag', (event, d) => {
             if (this.viewMode != ViewMode.Arrange) return;
-            if (d.level == 0) return;
             const k = this.transform.k;
             d.fx = d.x! + event.dx / k / xStretch;
             d.fy = d.y! + event.dy / k;
@@ -551,8 +550,6 @@ export class MindMapView extends ItemView {
             if (!event.active) this.simulation.alphaTarget(0).alphaDecay(DRAG_ALPHADECAY);
             d.fx = null;
             d.fy = null;
-            // d.fx = d.level == 0 ? 0 : null;
-            // d.fy = d.level == 0 ? 0 : null;
         })
       );
     console.log(this.labels);
@@ -674,23 +671,6 @@ export class MindMapView extends ItemView {
     );
     this.deselect();
     if (this.interactableNodes.length == 0) this.study();
-  }
-
-  async saveLayout() {
-    let id: string;
-    let x: number;
-    let y: number;
-    const layout = {} as MindMapLayout;
-    layout.mindMaps = this.mindMaps.map(mindMap => mindMap.id);
-    layout.nodes = [];
-    for (const node of this.nodes) {
-      id = node.id;
-      x = Math.round(node.x!);
-      y = Math.round(node.y!);
-      layout.nodes.push({ id, x, y });
-    }
-
-    // save to layout file
   }
 
   zoomed(event: d3.D3ZoomEvent<SVGSVGElement, unknown>) {
@@ -896,7 +876,7 @@ export class MindMapView extends ItemView {
 
   // sets interactable nodes and links
   setInteractable(parent: Node) {
-    const links = parent.linksFrom.filter(link => link.note.card && !link.reviewed) // has card and is not reviewed
+    const links = this.links.filter(link => link.parent == parent).filter(link => link.note.card && !link.reviewed) // has card and is not reviewed
     this.interactableNodes = links.map(link => link.target as Node);
     this.interactableLinks = links;
   }
@@ -932,6 +912,40 @@ export class MindMapView extends ItemView {
 
   viewImage(url: string) {
 
+  }
+
+  async saveLayout() {
+    let id: string;
+    let x: number;
+    let y: number;
+    const layoutNodes = [];
+    for (const node of this.nodes) {
+      id = node.id;
+      x = Math.round(node.x!);
+      y = Math.round(node.y!);
+      layoutNodes.push({ id, x, y });
+    }
+    const data = stringifyYaml(layoutNodes);
+    const vault = this.app.vault;
+    const folder = vault.getFolderByPath("anastomosis-layouts");
+    // console.log("saveLayout() folder", folder);
+    if (!folder) {
+      // vault.createFolder("anastomosis-layouts");
+    }
+    const path = `anastomosis-layouts/${this.mindMaps.map(mindMap => mindMap.id).join('+')}.layout`;
+    const file = vault.getFileByPath(path);
+    // console.log("saveLayout() file", path, file);
+    try {
+      if (!file) {
+        vault.create(path, data);
+      } else {
+        vault.process(file, () => data)
+      }
+    }
+    catch (e) {
+      new Notice("Anastomosis: Error saving layout.");
+      console.log("saveLayout() error", e);
+    }
   }
 }
 

@@ -163,7 +163,7 @@
 .fragment-image button {
   display: inline;
   font-size: inherit;
-  padding: 0.25em;
+  padding: 0.1em;
   width: auto;
   height: auto;
 }
@@ -171,7 +171,7 @@
 .fragment-image svg {
   display: block;
   font-size: inherit;
-  height: 1.25cap;
+  height: 1.5cap;
   width: auto;
 }
 
