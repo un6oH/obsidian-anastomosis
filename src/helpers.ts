@@ -9,11 +9,11 @@ export const listItemRegex = RegExp(listItemPattern, 'd');
 
 export const cardTagOpen = "%%card";
 export const cardTagClose = "%%";
-export const cardTagPattern = `${cardTagOpen}(.*?)${cardTagClose}`;
+export const cardTagPattern = `${cardTagOpen}([^%]*?)${cardTagClose}`;
 export const cardTagRegex = RegExp(cardTagPattern, 'd');
 
 // [1] tabs; [2] list delimiter; [3] content; [4] id tag; [5] id; [6] card
-export const notePattern = `^(\\t*)(\\d+\\. |- )(.*?)(#(\\w*))?\\s*${cardTagOpen}(.*?)${cardTagClose}`;
+export const notePattern = `^(\\t*)(\\d+\\. |- )([^%]*?)(#(\\w*))?\\s*${cardTagOpen}(.*?)${cardTagClose}`;
 export const noteRegex = RegExp(notePattern, 'd');
 
 export const idTagPattern = "#(\\w*)$";
@@ -21,7 +21,7 @@ export const idTagRegex = RegExp(idTagPattern, 'd');
 
 export const mapTagOpen = "%%anastomosis";
 export const mapTagClose = "%%";
-export const mapTagPattern = `${mapTagOpen}(.+)${mapTagClose}`;
+export const mapTagPattern = `${mapTagOpen}([^%]+)${mapTagClose}`;
 export const mapTagRegex = RegExp(mapTagPattern, 'd');
 
 export const endMapTagPattern = `%%anastomosis%%`;
@@ -35,14 +35,9 @@ export const infoRegex = RegExp(infoPattern);
 
 export const errorTagOpen = "%%error";
 export const errorTagClose = "%%";
-export const errorTagPattern = `${errorTagOpen}(?<type>\\d*)${errorTagClose}`;
+export const errorTagPattern = `${errorTagOpen}(\\d*)${errorTagClose}`;
 export const errorTagRegex = RegExp(errorTagPattern, 'd');
 // [1]: type
-
-export const errorPattern = `^.*(?<tag>${errorTagOpen}(?<type>\\d*)${errorTagClose})$`
-export const errorRegex = RegExp(errorPattern, 'md');
-// [1]: tag
-// [2]: type
 
 export function parseNumberArray(array: string): number[] {
   const splitString = array.split(',');

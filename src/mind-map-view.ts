@@ -22,8 +22,10 @@ const STROKE_DASHARRAYS = [
 ];
 
 interface Node extends d3.SimulationNodeDatum {
+  // index
+  // x
+  // y
   id: string; // path in root\parent\self format 
-  // index: number; // 0-based index assigned by forces()
   content: Element; // display for viewing or revealed answer
   hidden: Element; // display for hidden answer
   collideRadius: number; // radius to allow space for text
@@ -31,15 +33,21 @@ interface Node extends d3.SimulationNodeDatum {
   listNumber: number; // number in ordered list. 0 if unordered
   linksTo: Link[]; // links to this node
   linksFrom: Link[]; // links from this node
-  mindMap: StudyMindMap;
+  colour: number; // number in circular range [0, 1]
+  // groups: number[]; // array of numbers indicating index of group
 }
 
 interface Link extends d3.SimulationLinkDatum<Node> {
+  // source
+  // target
   level: number; // level in list hierarchy. 0 if root
   parent: string | Node; // reference to parent note
   reviewed: boolean; // true if no card
   mindMap: StudyMindMap;
   note: Note;
+  sourceGroups: number[][];
+  targetGroup: number[];
+  colour: number; // number in circular range [0, 1]
 }
 
 interface OrderedList {
@@ -74,6 +82,7 @@ interface StudyMindMap {
   title: string;
   id: string;
   fsrs: FSRS;
+  noteList: NoteList;
 }
 
 function createButton(textContent: string, clickHandler: () => void): HTMLButtonElement {
@@ -120,7 +129,7 @@ export class MindMapView extends ItemView {
   // styling
   width = 800;
   height = 600;
-  minFontSize = 12;
+  baseFontSize = 12;
   maxFontScale = 1.5;
   transform: Transform = {
     x: 0,
@@ -136,7 +145,7 @@ export class MindMapView extends ItemView {
   searchTypeButtonHandler = () => this.changeSearchType();
 
   viewModeButton: Element = {} as Element;
-  viewMode = ViewMode.Navigate;
+  viewMode = ViewMode.Arrange;
   viewModeButtonHandler = () => this.changeViewMode();
 
   simulationButton: Element = {} as Element;
@@ -248,14 +257,11 @@ export class MindMapView extends ItemView {
     this.simulationButton.remove();
     this.nextNodeButton.removeEventListener('click', this.nextNodeButtonHandler);
     this.nextNodeButton.remove();
-    if (this.simulation.nodes().length !== 0) {
-      this.simulation.stop();
-    }
   }
 
   onResize() {
     if (this.app.workspace.getActiveViewOfType(MindMapView)) {
-      console.log("MindMapView.onResize()");
+      // console.log("MindMapView.onResize()");
       this.width = this.graphContainer.clientWidth;
       this.height = this.graphContainer.clientHeight;
       if (this.simulation.nodes.length !== 0) {
@@ -267,21 +273,6 @@ export class MindMapView extends ItemView {
   }
 
   keyPressHandler(event: KeyboardEvent) {
-    switch (event.key) {
-      case '[':
-        this.minFontSize = Math.max(6, this.minFontSize - 2);
-        this.nodes.forEach(node => {
-          this.labelAnchors[node.index!].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px");
-        });
-        console.log("minFontSize:", this.minFontSize);
-        break;
-      case ']':
-        this.minFontSize += 2;
-        this.nodes.forEach(node => this.labelAnchors[node.index!].style.fontSize = fontSize(this.minFontSize * this.transform.k, this.minFontSize * this.maxFontScale * this.transform.k, node.level, "px"));
-        console.log("minFontSize:", this.minFontSize);
-        break;
-    }
-    
     if (this.selectedNode) {
       switch (event.key) {
         case '1':
@@ -307,20 +298,24 @@ export class MindMapView extends ItemView {
       title: mindMap.title, 
       id: file.basename + "-" + mindMap.title,
       fsrs: fsrs(mindMap.studySettings), 
+      noteList, 
     };
-    const noteListIndex = this.mindMaps.push(studyMindMap) - 1;
-    this.noteLists.push(noteList);
+    if (this.mindMaps.some(map => map.id === studyMindMap.id)) {
+      new Notice("Anastomosis: Mind map already open.");
+      return;
+    }
+    this.mindMaps.push(studyMindMap);
+    const index = this.mindMaps.length - 1;
     
 	  const vault = this.app.vault;
     let layoutNodes: LayoutNode[] = [];
-    const layoutFilePath = "anastomosis-layouts/" + this.mindMaps.map(mindMap => mindMap.id).join('+') + ".layout";
-    const layoutFile = vault.getFileByPath(layoutFilePath);
+    const layoutFile = vault.getFileByPath(layoutPath(this.mindMaps));
+    let presetLayout = false;
     if (layoutFile) {
       const yaml = await vault.cachedRead(layoutFile);
       layoutNodes = parseYaml(yaml);
+      presetLayout = true;
     }
-    console.log(layoutNodes);
-    const presetLayout = layoutNodes.length > 0;
 
     // add central node (title)
     let content = document.createElement('span');
@@ -335,14 +330,7 @@ export class MindMapView extends ItemView {
       listNumber: 0, 
       linksTo: [], 
       linksFrom: [], 
-      mindMap: studyMindMap,
-    }
-    if (presetLayout) {
-      const layoutNode = layoutNodes.find(node => node.id == centreNode.id);
-      if (layoutNode) {
-        centreNode.x = layoutNode.x;
-        centreNode.y = layoutNode.y;
-      }
+      colour: (increments[1] * index) % 1,
     }
     this.nodes.push(centreNode);
 
@@ -378,7 +366,7 @@ export class MindMapView extends ItemView {
       }
     });
     // verify
-    console.log("loadMindMap() ordered lists:", orderedLists)
+    // console.log("loadMindMap() ordered lists:", orderedLists)
     for (let list of orderedLists) {
       if (list.nodeIds.some(id => id === undefined)) {
         console.log("loadMindMap() Error: list entry missing.", list);
@@ -388,8 +376,8 @@ export class MindMapView extends ItemView {
 
     // populate nodes and links
     const now = new Date();
-    noteList.notes.forEach((_, i) => {
-      const note = this.noteLists[noteListIndex].notes[i];
+    const firstNewLinkIndex = this.links.length;
+    noteList.notes.forEach((note, i) => {
       const path = paths[i];
       let id;
       
@@ -430,15 +418,9 @@ export class MindMapView extends ItemView {
           listNumber, 
           linksTo: [], 
           linksFrom: [], 
-          mindMap: studyMindMap, 
+          colour: 0,
+          // groups: [], 
         };
-        if (presetLayout) {
-          const layoutNode = layoutNodes.find(node => node.id === id);
-          if (layoutNode) {
-            node.x = layoutNode.x;
-            node.y = layoutNode.y;
-          }
-        }
         this.nodes.push(node);
       }
 
@@ -451,10 +433,13 @@ export class MindMapView extends ItemView {
         reviewed: study ? note.card!.due > now : true, 
         mindMap: studyMindMap, 
         note,
+        sourceGroups: [], 
+        targetGroup: [], 
+        colour: (increments[1] * index) % 1, 
       });
     });
 
-    this.links.forEach((link, i) => {
+    this.links.slice(firstNewLinkIndex).forEach((link, i) => {
       const sourceNode = this.nodes.find(node => node.id === link.source);
       if (sourceNode) {
         sourceNode.linksFrom.push(link);
@@ -475,38 +460,78 @@ export class MindMapView extends ItemView {
       }
     });
 
-    // console.log("loadMindMap() nodes:", this.nodes);
-    // console.log("loadMindMap() links:", this.links);
+    if (presetLayout) {
+      this.nodes.forEach(node => {
+        const layoutNode = layoutNodes.find(n => node.id === n.id);
+        if (layoutNode) {
+          node.x = layoutNode.x;
+          node.y = layoutNode.y;
+        }
+      });
+    }
 
     this.createGraph(presetLayout ? MIN_ALPHA : INITIAL_ALPHA);
   }
 
   async createGraph(startAlpha: number) {
     this.simulation = d3.forceSimulation<Node>(this.nodes)
-      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(1))
-      .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.minFontSize).strength(0.25))
-      .force('center', d3.forceCenter())
+      .force('link', d3.forceLink<Node, Link>(this.links).id(d => d.id).strength(d => 0.25 * (d.note.content.endsWith(':') ? 4 : 1)))
+      .force('collide', d3.forceCollide().radius(d => (d as Node).collideRadius * this.baseFontSize * (1 + 1 / ((d as Node).level + 1))).strength(0.25))
+      .force('center', d3.forceCenter()) // separate mind maps will repel each other indefinitely
+      .force('forceX', d3.forceX().strength(0.01 * this.mindMaps.length))
+      .force('forceY', d3.forceY().strength(0.01 * this.mindMaps.length))
       .force('charge', d3.forceManyBody().strength(d => -100 / ((d as Node).linksFrom.length + 1)))
       .alpha(startAlpha)
       .alphaDecay(INITIAL_ALPHADECAY)
       .alphaMin(MIN_ALPHA)
       .on('tick', () => this.updateGraph());
 
-    this.svg = d3.select(this.graphContainer)
-      .append("svg")
+    const svg = d3.select(this.graphContainer).selectChild<SVGSVGElement>('svg');
+    if (!svg.node()) {
+      // console.log("createGraph() svg does not exist", svg);
+      this.svg = d3.select(this.graphContainer).append('svg');
+    } else {
+      // console.log("createGraph() svg exists", svg);
+      this.svg = svg;
+    }
+    this.svg
       .attr("width", "100%")
       .attr("height", "100%")
       .attr("viewBox", [-this.width / 2, -this.height / 2, this.width, this.height])
       .on('click', () => this.handleBackgroundClick());
     
-    this.link = this.svg.append('g')
-      .selectAll<SVGLineElement, Link>('line')
-      .data(this.links)
+    let g = this.svg.selectChild<SVGGElement>('g');
+    if (!g.node()) {
+      g = this.svg.append('g');
+    }
+    
+    // set node colours
+    let links: Link[] = [];
+    let lvl = 1;
+    while ((links = this.links.filter(link => link.level == lvl)).length != 0) {
+      // console.log("loadMindMap() nodes at level", lvl, nodes);
+      links.forEach((link, l) => {
+        const parent = (link.parent as Node);
+        const numSiblings = parent.linksFrom.length;
+        const offset = (increments[lvl] * 0.5 + increments[lvl + 1] * (l % numSiblings)) % increments[lvl] - increments[lvl] * 0.5;
+        link.colour = (parent.colour + offset) % 1;
+      });
+      // node inherits colours from equal or lower level links
+      links.forEach((link, l) => {
+        const target = (link.target as Node);
+        if (target.level == link.level) {
+          target.colour = circularMean(target.linksTo.filter(linkTo => linkTo.level <= target.level).map(linkTo => linkTo.colour));
+        }
+      });
+      lvl++;
+    }
+    this.link = g.selectAll<SVGLineElement, Link>('line')
+      .data(this.links, link => (link.source as Node).index + "->" + (link.target as Node).index)
       .join('line')
-        .attr('id', d => d.index!)
-        .attr('stroke', d => linkStroke(this.viewMode, d))
-        .attr('stroke-dasharray', d => linkStrokeDasharray(this.viewMode, d))
-        .attr('stroke-width', 3);
+      .attr('id', link => (link.source as Node).index + "->" + (link.target as Node).index)
+      .attr('stroke', d => linkStroke(this.viewMode, d))
+      .attr('stroke-dasharray', d => linkStrokeDasharray(this.viewMode, d))
+      .attr('stroke-width', d => linkStrokeWeight(d));
 
     /* Labels */
     this.labelContainer.empty();
@@ -518,9 +543,10 @@ export class MindMapView extends ItemView {
       const label = document.createElement('span');
       label.addClass("mind-map-label");
       label.append(node.content);
+      label.style.fontSize = `${100 + 100 / (node.level + 1)}%`
       
-      anchor.style.fontSize = fontSize(this.minFontSize, this.minFontSize * this.maxFontScale, node.level);
-      anchor.style.width = `${node.collideRadius}em`;
+      anchor.style.fontSize = fontSize(this.baseFontSize, this.baseFontSize * this.maxFontScale, node.level);
+      anchor.style.width = `${node.collideRadius * 1.5}em`;
       anchor.appendChild(label);
       this.labelAnchors.push(anchor);
       this.labelContainer.appendChild(anchor);
@@ -529,6 +555,7 @@ export class MindMapView extends ItemView {
       .selectAll<HTMLSpanElement, Node>('.mind-map-label')
       .data(this.nodes)
       .attr('id', node => node.id)
+      .style('border-color', node => d3.interpolateRainbow(node.colour)/* labelBorderColour(node) */)
       .on('click', (event: any, node: Node) => {
         event.stopPropagation();
         this.handleNodeClick(event, node);
@@ -552,7 +579,6 @@ export class MindMapView extends ItemView {
             d.fy = null;
         })
       );
-    console.log(this.labels);
 
     /* Zoom behaviour */
     this.zoom = d3.zoom<SVGSVGElement, unknown>()
@@ -629,7 +655,7 @@ export class MindMapView extends ItemView {
       return;
     }
     this.selectedLink = link;
-    this.cardPreview = node.mindMap.fsrs.repeat(card, this.now);
+    this.cardPreview = link.mindMap.fsrs.repeat(card, this.now);
     this.selectedNode = node;
     this.interactableNodes.remove(node);
     this.interactableLinks.remove(link);
@@ -641,7 +667,7 @@ export class MindMapView extends ItemView {
   showRatingInterface(event: any, node: Node) {
     const x = node.x! * xStretch;
     const y = node.y!;
-    this.ratingInterfaceOffset = this.labelAnchors[node.index!].children[0].clientHeight / 2 + this.minFontSize * this.transform.k * 0.5;
+    this.ratingInterfaceOffset = this.labelAnchors[node.index!].children[0].clientHeight / 2 + this.baseFontSize * this.transform.k * 0.5;
     this.ratingInterface.show();
     this.ratingInterfaceAnchor.style.left = (this.width / 2 + (x * this.transform.k) + this.transform.x).toString() + "px";
     this.ratingInterfaceAnchor.style.top = (this.height / 2 + (y * this.transform.k) + this.transform.y + this.ratingInterfaceOffset).toString() + "px";
@@ -695,8 +721,8 @@ export class MindMapView extends ItemView {
       this.labelAnchors[i].style.left = tx.toString() + "px";
       this.labelAnchors[i].style.top = ty + "px";
     });
-    this.labelContainer.style.fontSize = `${this.minFontSize * k}px`
-    this.labelContainer.style.setProperty("--label-padding",`${this.minFontSize * 0.5 * k}px`);
+    this.labelContainer.style.fontSize = `${this.baseFontSize * k}px`
+    this.labelContainer.style.setProperty("--label-padding",`${this.baseFontSize * 0.5 * k}px`);
       
     if (this.selectedNode) {
       const nodePosition = [this.selectedNode.x!, this.selectedNode.y!];
@@ -932,7 +958,7 @@ export class MindMapView extends ItemView {
     if (!folder) {
       // vault.createFolder("anastomosis-layouts");
     }
-    const path = `anastomosis-layouts/${this.mindMaps.map(mindMap => mindMap.id).join('+')}.layout`;
+    const path = layoutPath(this.mindMaps);
     const file = vault.getFileByPath(path);
     // console.log("saveLayout() file", path, file);
     try {
@@ -947,6 +973,11 @@ export class MindMapView extends ItemView {
       console.log("saveLayout() error", e);
     }
   }
+}
+
+function layoutPath(maps: StudyMindMap[]): string {
+  const ids = maps.map(map => map.id);
+  return `anastomosis-layouts/${ids.sort().join('+')}.yaml`;
 }
 
 function relatedNodes(links: Link[], node: Node, backDepth: number, forwardDepth: number): Node[] {
@@ -1005,12 +1036,32 @@ function nodeFill(mode: ViewMode, node: Node, linkArray: Link[]): string {
   return node.level == 0 ? 'white' : colour(node.level);
 }
 
+// angles in range [0, 1]
+function circularMean(values: number[]): number {
+  const angles = values.map(v => v * Math.PI * 2);
+  const sines = angles.map(a => Math.sin(a));
+  const cosines = angles.map(a => Math.cos(a));
+  const meanSine = d3.mean(sines) ?? 0;
+  const meanCosine = d3.mean(cosines) ?? 1;
+  const meanAngle = Math.atan2(meanSine, meanCosine);
+  const value = meanAngle / Math.PI * 0.5;
+  return value < 0 ? value + 1 : value;
+}
+
+const INV_PHI_SQ = 2 / (3 + 5**0.5);
+const increments = new Array(16).fill(0).map((_, i) => INV_PHI_SQ**i);
+
+// function labelBorderColour(node: Node): string {
+//   let total = 0;
+//   node.groups.forEach((i, d) => { // group i, depth d
+//     const offset = (increments[d + 1] * i) % increments[d]/*  - increments[d] * 0.5 */;
+//     total += offset;
+//   });
+//   return d3.interpolateRainbow(((total % 1) + 1) % 1);
+// }
+
 function linkStroke(mode: ViewMode, link: Link): string {
-  const base = link.level == -1 ? "gray" : colour(link.level);
-  // if (mode == ViewMode.Study) {
-  //   if (link.card) return cardStateColours[link.card.state];
-  // }
-  return base;
+  return d3.interpolateRainbow(link.colour);
 }
 
 function linkStrokeDasharray(mode: ViewMode, link: Link): string {
@@ -1020,6 +1071,10 @@ function linkStrokeDasharray(mode: ViewMode, link: Link): string {
     }
   }
   return "";
+}
+
+function linkStrokeWeight(link: Link) {
+  return 2 + 8 / (link.level + 1);
 }
 
 function fontSize(min: number, max: number, level: number, unit?: string): any {

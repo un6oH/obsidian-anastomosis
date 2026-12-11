@@ -1,7 +1,7 @@
 import { ViewUpdate, PluginValue, EditorView, ViewPlugin, DecorationSet, Decoration } from '@codemirror/view';
 import { Line, RangeSetBuilder, StateField } from '@codemirror/state';
 import { App } from 'obsidian';
-import { errorPattern, cardTagOpen, cardTagClose, noteRegex, mapTagRegex, mapTagPattern } from './helpers';
+import { cardTagOpen, cardTagClose, noteRegex, mapTagRegex, mapTagPattern, errorTagPattern } from './helpers';
 import { ErrorWidget, NoteWidget } from './widgets';
 
 export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[][]>) {
@@ -62,7 +62,7 @@ export function createAnastomosisViewPlugin(app: App, ranges: StateField<number[
           }
 
           let errorMatch;
-          const errorRegex = RegExp(errorPattern, 'dgm');
+          const errorRegex = RegExp(errorTagPattern, 'dgm');
           while ((errorMatch = errorRegex.exec(text)) !== null) {
             let indices: number[][] = (errorMatch as any).indices;
             indices = indices.map((pair) => [pair[0] + from, pair[1] + from]);

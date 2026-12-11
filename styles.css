@@ -138,14 +138,14 @@
   text-align: center;
   text-wrap: wrap;
   line-height: 100%;
-  background-color: color-mix(in srgb, var(--canvas-background) 100%, #000000b0 100%);
+  background-color: color-mix(in srgb, var(--canvas-background) 100%, #00000080 100%);
   padding: var(--label-padding);
   border-radius: var(--label-padding);
-  border: solid 1px var(--canvas-color);
+  border: solid 0.25ex;
 }
 
 .mind-map-label:hover {
-  border-width: 2px;
+  border-width: 0.5ex;
 }
 
 .label-content .fragment-revealed {
